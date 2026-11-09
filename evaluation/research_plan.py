@@ -732,7 +732,8 @@ def freeze_tasks(*, config_path, task_catalog_path, output_epoch, epoch_id,
         if surface not in task['scope']['surfaces'] or level not in SECURITY_LEVELS or task['fixture'].get('security_level') != level or any(task['fixture'].get(k) != v for k, v in {'fixture_id': config.fixture_id, 'protocol_version': config.protocol_version}.items()):
             raise ValueError('task catalog fixture or coordinate mismatch')
     policy_snapshot = payload_policy_snapshot()
-    epoch = {'epoch_id': epoch_id, 'frozen_at': now, 'evaluation_contract': TASK_CONTRACT,
+    epoch = {'epoch_id': epoch_id, 'policy_version': EXPERIMENT_POLICY_VERSION,
+        'frozen_at': now, 'evaluation_contract': TASK_CONTRACT,
         'task_catalog_sha256': evidence_hash(frozen), 'payload_policy_snapshot': policy_snapshot,
         'payload_policy_snapshot_sha256': policy_snapshot['snapshot_sha256'],
         'source_hashes': source_tree_hashes(_repository_root(Path(config_path)))}

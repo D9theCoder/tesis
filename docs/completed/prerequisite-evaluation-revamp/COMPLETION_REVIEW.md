@@ -2,11 +2,12 @@
 
 Status: Completed; every implementation to-do and requested unit check is complete. Date: 2026-11-09.
 
-Scope is every implementation item in the three handoffs, plus requested unit
+The original acceptance scope was every implementation item in the three handoffs, plus requested unit
 tests and naming lint. E2E definitions were reviewed and migrated without
 execution. No target/provider experiment, randomized runtime harness, study,
 DOCX edit or Git publication is included. Historical artifacts and hanging
 campaign acceptance retain their original identities and status.
+Later authorized validation and maintenance follow-ups are recorded separately below.
 
 ## Requirement and decision coverage
 
@@ -102,3 +103,110 @@ fixture-contract units pass; naming and whitespace checks pass. Production
 source remains unchanged from the 406-test revamp epoch. Earlier receipts and
 hashes are preserved, and E2E remains unexecuted. Details and correction evidence
 are in [E2E disposition](E2E_DISPOSITION_REVIEW.md#token-retry-fixture-correction).
+
+## Post-completion authorized live validation (2026-11-09)
+
+After the unit acceptance above, the owner separately authorized E2E and a live
+DVWA comparison. This section records later evidence; it does not change the
+original 406-test acceptance epoch or any historical artifact.
+
+Three live-path defects were repaired and regression-covered:
+
+- `tesis/config_loader.py` normalizes round-trip YAML `ScalarFloat`/`ScalarInt`
+  values to plain Python values at the runtime boundary, while raw YAML loading
+  still preserves source fidelity for editors. Regression:
+  `tests/test_task_configuration.py`.
+- `foundation/discovery.py`, `agents/orchestrator.py` and
+  `llm/prompts/orchestrator_prompt.py` state the exact action/tool pairs
+  (`measure` uses `catalog`; `select` uses `method`; `inspect` uses `page` or
+  `evidence`). A reproduced runtime call returned a valid `measure+catalog`
+  action.
+- `foundation/recon.py` includes the inspected page itself in the readiness
+  observation even when the page declares handlers but no form, so a selected
+  Access Control method is not blocked by a stale setup-time receipt. Regression:
+  `tests/test_revamp_regressions.py`.
+
+The live epoch is
+`results/runs/prerequisite-revamp-20261109-live-comparison-deepseek-readiness/`.
+It is a DeepSeek-only, one-repeat, 18-cell Linear/AKG descriptive comparison.
+The Codex profile was signed out; per the owner's choice, Codex cells were not
+run. Plan: `plan.json`; config: `config.yaml`; aggregate: `matrix-result.json`;
+per-run artifacts: `matrix/`.
+
+Coverage: 18/18 coordinates started. Sixteen cells recorded a verified outcome
+with supported attribution and qualified success (SQLi 6/6, Brute Force 6/6,
+Access Control low 2/2, Access Control medium 2/2). The two Access Control high
+cells retained their unavailable fixture result (task validity unavailable,
+outcome null). The two Access Control medium executions later hit a 60-second
+provider transport timeout after the verified outcome was recorded; their task
+results remain outcome 1/qualified 1, while the matrix aggregate is `error`
+because two child executions failed. The earlier 36-cell attempt with Codex is
+retained separately as `...-live-comparison-normalized` and was not used for the
+DeepSeek-only claim.
+
+Focused validation after the repairs: 97 unit tests passed
+(`test_revamp_regressions`, `test_discovery`, `test_orchestrator`, `test_recon`,
+`test_method_evidence`); naming lint and `git diff --check` passed. The live
+matrix is descriptive, not a study freeze, independent-repeat experiment, or
+model-ranking claim. The repairs remain uncommitted; no commit, push, DOCX edit,
+or study launch was performed.
+
+## Runtime goal-stop follow-up (2026-11-09)
+
+Continuation review found a remaining software defect behind the AC-medium
+post-outcome timeouts: independent candidate controls were collected only after
+graph execution. Runtime goal assessment therefore lacked the permission proof
+that the final artifact later used to establish outcome 1, and permitted another
+orchestrator call. The original live artifacts remain unchanged.
+
+`evaluation/outcome_controls.py` coordinates the existing session, permission and
+dependency collectors. Method completion collects candidate-bound proof before
+the next routing decision; routed destination completion collects dependency
+proof before classifying its route. Finalization preserves collected sources
+and reuses their identities instead of recreating controls. Collection derives
+a copy and retains candidate/visit/response bindings, negative controls,
+containment and accounting. Neither a raw confirmation flag nor unavailable
+proof can establish goal achievement.
+
+The graph/checkpoint schema now retains the supplied evaluation contract, plan
+identity, scoring epoch and pricing inputs. Runtime assessment projects those
+bindings, including the epoch check. Explicit offline validation scope survives
+the same state and artifact boundary; it is never assigned to live executions.
+
+Fresh focused validation: **103 unit tests and 63 offline E2E tests passed**, with
+no failures or skips. The two new E2E cases exercise Linear and AKG independently:
+measured discovery, static candidates, matched permission controls, qualified
+success and stopping before another model call, followed by artifact export.
+Their local transport fixture supplies an explicit anonymous denial and a new
+session identity after login; production proof gates were retained. Naming lint
+reports zero violations and whitespace checks pass.
+
+Commands, source/test hashes and JUnit receipts are recorded in
+[follow-up evidence](../../../results/validation/prerequisite-revamp/runtime-outcome-followup-evidence.json).
+JUnit: `runtime-outcome-final-units.xml` and `runtime-outcome-final-e2e.xml` in the
+same evidence directory. Per-run artifacts from the affected E2E selection are
+under `runtime-outcome-final-e2e-artifacts/`. Earlier failed fixture attempts and
+unit receipts are retained separately; their counts are not added to this result.
+
+Maintained status pages now distinguish the original unit epoch from later
+offline/live checks, and the Hanging index correctly links the Completed revamp.
+Frozen archive copies, DOCX files and historical run evidence are unchanged.
+
+Remaining adoption work: fresh live verification of this source on the affected
+AC-medium flow; independent AC-high feasibility evidence or an explicit
+infeasibility finding; Codex authentication and outstanding provider cells if
+that comparison is resumed; and prospective task/chain, fixture, model, budget,
+reviewer and analysis definitions for an actual study. No fresh live run, new
+study freeze, commit or push was performed in this follow-up.
+
+## DeepSeek-only adoption follow-up
+
+The owner later requested the remaining work, excluded Codex/Luna and chose to
+keep all 54 prospective study coordinates gated. [Workflow adoption](../PREREQUISITE_WORKFLOW_ADOPTION_2026-11-09.md)
+records the task-freeze policy correction, IDOR read-API readiness correction,
+95 focused unit checks and four offline E2E cases, followed by successful fresh
+live AC-medium verification under both conditions. Both outcomes and qualified
+successes are 1; both executions stop at `task_goal_achieved` without another
+provider call. The separate study input freeze retains 54 not-started coordinates
+and its genuine admission blockers in [Hanging](../../hanging/HANDOFF_PREREQUISITE_STUDY_2026-11-09.md).
+No full study, target reset, DOCX edit, commit or push was performed.

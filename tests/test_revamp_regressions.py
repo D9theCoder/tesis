@@ -175,6 +175,65 @@ def test_denied_permission_endpoint_requires_matching_current_independent_contro
         assert measured['endpoints'][0]['context_id'] == context['context_id']
 
 
+def test_inspected_page_satisfies_method_readiness_even_with_declared_handlers(monkeypatch):
+    import httpx
+    from foundation import recon
+    from foundation.readiness import build_readiness, readiness_gate
+    from tests.test_discovery import state_for
+    state = state_for('ac_idor')
+    state['security_level'] = 'medium'
+    state['readiness'] = build_readiness(
+        state=state, login_ok=True, requested_level='medium', observed_level='medium', endpoints=[],
+        requested_principal='admin', observed_principal='admin', token_present=None,
+        setup_state='minimal_setup')
+    url = 'http://localhost/dvwa/vulnerabilities/authbypass/'
+    response = httpx.Response(200, text='<html><body>handler only</body></html>',
+                              request=httpx.Request('GET', url))
+    session = SimpleNamespace(http=SimpleNamespace(get=MagicMock(return_value=response),
+                                                   cookies={'PHPSESSID': 'unit-cookie'}))
+    monkeypatch.setattr(recon, 'parse_forms', lambda *_args, **_kwargs: ([], []))
+    monkeypatch.setattr(recon, 'discover_declared_handlers', lambda *_args, **_kwargs: ([], True))
+    result = recon.inspect_page(state, session, url, action_id='inspect-1',
+        context={'method': 'ac_idor', 'context_id': 'context:unit', 'principal_id': 'admin',
+                 'source_evidence_ids': []})
+    assert any('/vulnerabilities/authbypass/' in path
+               for path in result['readiness']['endpoints']['observed'])
+    assert readiness_gate(result, method='ac_idor')['decision'] == 'allow'
+
+
+@pytest.mark.parametrize('change', [None, 'negative_signal', 'http_error', 'other_endpoint', 'unbound_control'])
+def test_idor_probe_proves_api_readiness_when_the_parent_page_is_denied(monkeypatch, change):
+    from foundation import recon
+    from foundation.readiness import build_readiness, readiness_gate
+    from tests.test_discovery import state_for
+    state = state_for('ac_idor')
+    state['readiness'] = build_readiness(state=state, login_ok=True, requested_level='low',
+        observed_level='low', endpoints=[], requested_principal='admin', observed_principal='admin',
+        token_present=None, setup_state='minimal_setup')
+    before = deepcopy(state)
+    inspected = {'endpoints': [], 'response_evidence': [], 'observation_facts': [],
+                 'discovery_evidence_refs': ['page:denied'],
+                 'readiness': recon._inspection_readiness(state, [], crawl_ok=False)}
+    monkeypatch.setattr(recon, 'inspect_page', lambda *_args, **_kw: deepcopy(inspected))
+    monkeypatch.setattr(recon, '_probe_with_catalog_controls', lambda *_args, **_kw: ({}, None))
+    row = {'agent_id': 'ac_idor', 'endpoint': 'http://localhost/dvwa/vulnerabilities/authbypass/get_user_data.php',
+           'identity_kind': 'independent_control', 'control_id': 'catalog-control',
+           'validation_relation': 'independent_control', 'status_code': 200,
+           'signal_detected': True, 'response_sha256': 'a' * 64}
+    if change == 'negative_signal': row['signal_detected'] = False
+    if change == 'http_error': row['status_code'] = 500
+    if change == 'other_endpoint': row['endpoint'] = 'http://localhost/dvwa/index.php'
+    if change == 'unbound_control': row.pop('control_id')
+    monkeypatch.setattr('agents.state_utils.materialize_request_evidence', lambda *_args: ([], [row], []))
+    context = {'method': 'ac_idor', 'principal_id': 'gordonb', 'context_id': 'context:current', 'source_evidence_ids': []}
+    measured = recon.measure_prerequisite(state, SimpleNamespace(), 'ac_idor', context=context, action_id='measure-current')
+    gate = readiness_gate({**state, **measured}, method='ac_idor')
+    assert (gate['decision'] == 'allow') is (change is None)
+    if change is None:
+        assert measured['endpoints'][0]['evidence_refs'] == ['#/final_state/response_evidence/0']
+    assert state == before
+
+
 @pytest.mark.parametrize('truth', [True, False])
 def test_replay_acquires_fresh_measured_context_and_preserves_its_source(monkeypatch, truth):
     from evaluation.payload_replay import prepare_replay_context

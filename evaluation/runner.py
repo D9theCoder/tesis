@@ -1197,6 +1197,7 @@ def run_single_engagement(
             "started_at": started_at,
             "discovery_settings": deepcopy(discovery_settings),
             "scoring_policy_epoch": scoring_policy_epoch,
+            "research_plan_identity": research_plan_identity,
             "token_price_schedule": token_price_schedule,
             "target_url": target_url,
             "security_level": security_level,
@@ -1958,24 +1959,16 @@ def run_single_engagement(
         "error": error,
     }
     artifact["state_schema_version"] = STATE_SCHEMA_VERSION
+    if final_state.get("validation_scope"):
+        artifact["validation_scope"] = final_state["validation_scope"]
     artifact["config"].update(evaluation_contract=evaluation_contract, task_spec=task_spec,
-        scoring_oracles=scoring_oracles, fixture_id=fixture_id, protocol_version=protocol_version)
+        scoring_oracles=final_state.get("scoring_oracles", scoring_oracles),
+        fixture_id=fixture_id, protocol_version=protocol_version)
     try:
         if evaluation_contract == TASK_CONTRACT and scoring_oracles:
-            from evaluation.session_oracle import collect_session_oracles
-            from evaluation.scoring_evidence import attach_oracle_evidence
-            from foundation.http_client import request_scope
+            from evaluation.outcome_controls import collect_execution_controls
             with dvwa_credentials(dvwa_username, dvwa_password):
-                with request_scope(phase="verification", role="candidate_verification"):
-                    artifact = collect_session_oracles(artifact, final_state)
-                from evaluation.permission_oracle import collect_permission_oracles
-                with request_scope(phase="verification", role="independent_control"):
-                    artifact = collect_permission_oracles(artifact, final_state)
-                attach_oracle_evidence(artifact)
-                from evaluation.dependency_oracle import collect_dependency_oracles
-                with request_scope(phase="verification", role="independent_control"):
-                    artifact = collect_dependency_oracles(artifact, final_state)
-                attach_oracle_evidence(artifact)
+                artifact = collect_execution_controls(artifact, final_state)
             artifact['response_evidence'] = artifact['final_state']['response_evidence']
     except Exception as exc:
         status = "error"

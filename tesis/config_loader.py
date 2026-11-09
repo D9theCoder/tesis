@@ -111,6 +111,28 @@ def dump_yaml_config(payload: Mapping[str, Any]) -> str:
     return stream.getvalue()
 
 
+def _plain_config_value(value: Any) -> Any:
+    """Return runtime config data as builtin mappings, sequences and scalars.
+
+    Round-trip YAML keeps ``ScalarFloat``/``ScalarInt`` wrappers for source
+    fidelity. Those wrappers cannot cross into graph checkpoints, whose
+    serializer accepts only plain builtin values.
+    """
+    if isinstance(value, Mapping):
+        return {_plain_config_value(key): _plain_config_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_config_value(item) for item in value]
+    if isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        return float(value)
+    if isinstance(value, str):
+        return str(value)
+    return value
+
+
 def _resolve_env_refs(value: Any, secret_overrides: Mapping[str, str] | None = None) -> Any:
     if isinstance(value, dict):
         return {k: _resolve_env_refs(v, secret_overrides) for k, v in value.items()}
@@ -1015,7 +1037,7 @@ def load_runtime_inputs(*, config_path: str, cli_args: Mapping[str, Any],
     merged = merge_config(yaml_cfg, env_cfg)
     merged = merge_config(merged, cli_cfg)
 
-    return merged
+    return _plain_config_value(merged)
 
 
 def load_and_resolve_config(*, config_path: str, cli_args: Mapping[str, Any],

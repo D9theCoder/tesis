@@ -8,7 +8,8 @@ def artifact_from_state(state):
     config = dict(state.get('config') or {})
     for key in ('task_spec', 'target_url', 'fixture_id', 'protocol_version', 'security_level', 'scoring_oracles',
                 'research_plan_identity', 'provider', 'model', 'target_method', 'repeat_index',
-                'experiment_condition', 'payload_mode'):
+                'experiment_condition', 'payload_mode', 'evaluation_contract',
+                'scoring_policy_epoch', 'token_price_schedule'):
         if key in state:
             config[key] = state[key]
     return {'config': config, 'final_state': state,

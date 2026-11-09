@@ -1,11 +1,28 @@
 # Codebase and experiment status
 
 The authorized prerequisite/evaluation cutover is implemented in the shared
-checkout; requested unit verification is complete (406 passing tests). [Implementation
+checkout. The original acceptance recorded 406 passing unit tests. [Implementation
 tracker](../completed/prerequisite-evaluation-revamp/IMPLEMENTATION_TRACKER.md), worker
 reports and orchestrator review notes record exact source changes, unit evidence
-and the completed requirement audit. This status does not assert live DVWA/provider,
-E2E, fixture-feasibility or study acceptance.
+and the completed requirement audit. Later review repairs, offline E2E checks and
+a separately authorized DeepSeek live comparison are recorded in the
+[completion review](../completed/prerequisite-evaluation-revamp/COMPLETION_REVIEW.md).
+The comparison retains two fixture-limited AC-high cells and two AC-medium
+execution timeouts after verified outcomes. It does not establish study acceptance.
+
+A follow-up repairs runtime goal stopping by collecting independent candidate
+controls before routing and retaining them through finalization. Later live
+verification additionally repaired IDOR API readiness and the task-freeze policy
+receipt. Both DeepSeek AC-medium conditions now complete with outcome 1,
+qualified success 1 and `task_goal_achieved`, with no provider call after the goal.
+See [workflow adoption](../completed/PREREQUISITE_WORKFLOW_ADOPTION_2026-11-09.md)
+for the separate source/evidence epoch and exact checks.
+
+The owner selected DeepSeek only and retained all 54 prospective study
+coordinates gated. Task, model/reviewer, budget and analysis inputs are frozen;
+no study coordinate was started. AC-high feasibility and independent restoration
+evidence remain unproved. The [held study handoff](../hanging/HANDOFF_PREREQUISITE_STUDY_2026-11-09.md)
+preserves every coordinate and the canonical launch refusal.
 
 ## Current software policy
 
@@ -26,10 +43,11 @@ E2E, fixture-feasibility or study acceptance.
 
 ## Research and validation boundaries
 
-Only the implementation and requested units belong to this task. E2E, including
-mocked E2E, live target/provider execution, studies, new successful fixtures,
-DOCX changes and Git publication are outside the authorized work. No study freeze
-or readiness gate is bypassed to mark maintenance complete.
+The original implementation task selected unit validation. The owner later
+authorized offline E2E and a scoped live comparison; those evidence epochs remain
+separate. Study execution, new fixture definitions, DOCX changes and Git publication
+remain outside the completed maintenance scope. No study freeze or readiness gate
+is bypassed to mark maintenance complete.
 
 A real future study needs independently established task feasibility, source-hashed
 controls, frozen tasks/policies/models/budgets/pricing/analysis, and authorized

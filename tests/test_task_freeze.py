@@ -38,6 +38,16 @@ def test_task_freeze_records_definition_and_source_without_claiming_feasibility(
     assert not (tmp_path / 'results' / 'runs' / 'unit-epoch').exists()
 
 
+def test_frozen_policy_receipt_is_accepted_by_the_runtime_config_boundary(monkeypatch, tmp_path):
+    from tesis.config_loader import load_yaml_config, _validate_policy_epoch
+    source, catalog = freeze_inputs(monkeypatch, tmp_path)
+    receipt = research_plan.freeze_tasks(config_path=source, task_catalog_path=catalog,
+        output_epoch=tmp_path / 'epoch', epoch_id='unit-epoch')
+    config = load_yaml_config(receipt['config_path'])
+    _validate_policy_epoch(config['scoring_policy_epoch'])
+    assert config['scoring_policy_epoch'] == receipt['policy_epoch']
+
+
 def test_freeze_never_overwrites_a_populated_epoch(monkeypatch, tmp_path):
     source, catalog = freeze_inputs(monkeypatch, tmp_path)
     epoch = tmp_path / 'epoch'

@@ -265,11 +265,17 @@ def _complete_routed_visit(state):
               'destination_verifier_id': decision.get('verifier_id'), 'destination_evidence_refs': list(decision.get('evidence_refs', []))}
     from core.scorer import artifact_from_state
     from evaluation.scoring_evidence import verified_dependencies
-    artifact = artifact_from_state({**state, 'chain_history': [*state.get('chain_history', []), record]})
+    from evaluation.outcome_controls import collect_execution_controls
+    combined = {**state, 'chain_history': [*state.get('chain_history', []), record]}
+    artifact = artifact_from_state(combined)
+    if state.get('task_spec') and state.get('scoring_oracles'):
+        artifact = collect_execution_controls(artifact, combined)
+    record = artifact['final_state']['chain_history'][-1]
     verified = any(d['route'].get('route_id') == route['route_id'] for d in verified_dependencies(artifact))
     record.update(status='completed' if verified else 'failed' if decision.get('decision') == 'not_confirmed' else 'unverified',
                   reason='independent_source_consumption_and_destination' if verified else 'independent_dependency_proof_missing')
-    return {'chain_history': [record], 'active_chain_route': None}
+    return {'chain_history': [record], 'active_chain_route': None,
+            'scoring_oracles': artifact['config'].get('scoring_oracles', [])}
 
 
 def build_chain_assessment(state, *, status, reason, evaluated_edges=0):

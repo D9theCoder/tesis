@@ -53,3 +53,17 @@ def test_configured_discovery_limits_reach_shared_single_and_matrix_call_argumen
 def test_invalid_configured_discovery_controls_are_rejected_without_silent_defaults(tmp_path, value):
     with pytest.raises(ConfigError):
         load(tmp_path, {'discovery_settings': value})
+
+
+def test_runtime_config_normalizes_round_trip_scalars_for_checkpoint_serialization(tmp_path):
+    import ormsgpack
+    schedule = {
+        'schedule_id': 'unit-prices', 'version': 'token-price-schedule',
+        'effective_at': '2026-11-01T00:00:00+00:00', 'currency': 'USD',
+        'prices': {'unit/model-a': {'input_per_million': 0.12, 'output_per_million': 0.48}},
+    }
+    config = load(tmp_path, {'token_price_schedule': schedule})
+    row = config.token_price_schedule['prices']['unit/model-a']
+    assert type(row['input_per_million']) is float
+    assert type(row['output_per_million']) is float
+    ormsgpack.packb({'token_price_schedule': config.token_price_schedule})

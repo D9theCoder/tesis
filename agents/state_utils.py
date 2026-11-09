@@ -1457,4 +1457,15 @@ def make_update(
         detail = f"{module_name}: {type(execution_error).__name__}" if execution_error is not None else f"{module_name}: session login failed"
         update.update(execution_status="failed", execution_reason=reason(code, detail))
 
+    if state.get("task_spec") and state.get("scoring_oracles") and update.get("response_evidence"):
+        from core.scorer import artifact_from_state
+        from evaluation.outcome_controls import collect_execution_controls
+        combined = {**state, **update}
+        for field in ("response_evidence", "verifier_history", "candidate_lifecycle",
+                      "confirmed_vulns", "achieved_outcomes", "found_credentials", "chain_consumption"):
+            combined[field] = [*state.get(field, []), *update.get(field, [])]
+        collected = collect_execution_controls(artifact_from_state(combined), combined)
+        update["scoring_oracles"] = collected["config"]["scoring_oracles"]
+        update["response_evidence"] = collected["final_state"]["response_evidence"][len(state.get("response_evidence", [])):]
+
     return update

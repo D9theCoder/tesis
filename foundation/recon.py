@@ -1065,9 +1065,11 @@ def inspect_page(state: dict, session: Any, endpoint: str, *, action_id: str, co
     from foundation.preconditions import make_observation_fact, observation_update
 
     containment: list[dict] = []
+    page_record = None
     with request_scope(phase="recon", role="detection_control", method=context["method"]):
         response = session.http.get(endpoint)
-        valid_page = _page_endpoint_record(endpoint, response, requested_path=endpoint) is not None
+        page_record = _page_endpoint_record(endpoint, response, requested_path=endpoint)
+        valid_page = page_record is not None
         endpoints, vectors = parse_forms(response.text, endpoint, containment_events=containment) if valid_page else ([], [])
         if valid_page:
             if state.get("security_level") == "high" and context["method"] in {"sqli_union", "sqli_error"}:
@@ -1078,8 +1080,9 @@ def inspect_page(state: dict, session: Any, endpoint: str, *, action_id: str, co
                 known_urls={str(r.get("url")) for r in endpoints}, containment_events=containment)
             endpoints.extend(declared)
             if not endpoints and not has_declared:
-                endpoints.append(_page_endpoint_record(endpoint, response, requested_path=endpoint))
+                endpoints.append(page_record)
     endpoints = _deduplicate_endpoints([*state.get("endpoints", []), *endpoints])
+    readiness_endpoints = _deduplicate_endpoints([*endpoints, page_record]) if page_record else endpoints
     old_vectors = {(r.get("param_name"), r.get("endpoint_url")) for r in state.get("input_vectors", [])}
     vectors = [r for r in _deduplicate_vectors(vectors) if (r["param_name"], r["endpoint_url"]) not in old_vectors]
     offset = len(state.get("response_evidence", []))
@@ -1096,7 +1099,7 @@ def inspect_page(state: dict, session: Any, endpoint: str, *, action_id: str, co
              protocol_version=state.get("protocol_version"), security_level=state.get("security_level"),
              principal_id=context["principal_id"], session_fingerprint=session_fingerprint(session), phase="inspection",
              session_scope="session", context_id=context["context_id"], source_evidence_ids=context["source_evidence_ids"])]
-    readiness = _inspection_readiness(state, endpoints, crawl_ok=valid_page)
+    readiness = _inspection_readiness(state, readiness_endpoints, crawl_ok=valid_page)
     return {**observation_update(state, facts), "endpoints": endpoints, "input_vectors": vectors, "readiness": readiness,
             "response_evidence": [receipt], "containment_events": containment,
             "discovery_evidence_refs": [reference], "discovery_tool_reason": "page_inspected" if valid_page else "page_response_inapplicable",
@@ -1158,6 +1161,20 @@ def measure_prerequisite(state: dict, session: Any, method: str, *, context: dic
                    source_evidence_ids=list(context["source_evidence_ids"]))
     offset = len(scoped["response_evidence"])
     response_refs = [f"#/final_state/response_evidence/{offset + i}" for i in range(len(responses))]
+    if method == "ac_idor":
+        api = urljoin(str(state["target_url"]).rstrip("/") + "/",
+                      "/vulnerabilities/authbypass/get_user_data.php".lstrip("/"))
+        observed = [{'url': api, 'method': 'GET', 'params': ['userId'], 'module_name': 'authbypass',
+                     'context_id': context['context_id'], 'evidence_refs': [response_refs[i]]}
+                    for i, row in enumerate(responses)
+                    if row.get('agent_id') == method and row.get('endpoint') == api
+                    and row.get('identity_kind') == 'independent_control'
+                    and row.get('control_id') and row.get('validation_relation') == 'independent_control'
+                    and row.get('status_code') == 200 and row.get('signal_detected') is True
+                    and row.get('response_sha256')]
+        if observed:
+            endpoints = _deduplicate_endpoints([*inspected.get('endpoints', []), *observed])
+            inspected.update(endpoints=endpoints, readiness=_inspection_readiness(state, endpoints, crawl_ok=True))
     control_events = list(measured.get("control_events", []))
     for event in control_events:
         event["action_id"] = action_id

@@ -2,6 +2,7 @@
 import json
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -75,6 +76,21 @@ def test_malformed_action_is_rejected_without_fallback(monkeypatch):
     assert result['workflow_stop_reason'] == 'invalid_discovery_action'
     assert result['discovery_results'][0]['requested_action']['action'] == 'shell'
     assert not result.get('fallback_events')
+
+
+def test_runtime_schema_rejection_retains_the_rejected_action_without_executing_it(monkeypatch):
+    from llm.runtime import LLMOutputError
+    payload = action(state_for())
+    payload['reason_code'] = 'x' * 241
+    error = LLMOutputError('reason_code must be a short non-empty string', text=json.dumps(payload))
+    runtime = SimpleNamespace(invoke=MagicMock(side_effect=error))
+    context = SimpleNamespace(records=[], runtime=runtime)
+    monkeypatch.setattr('agents.orchestrator.current_call_context', lambda: context)
+    result = orchestrator(state_for())
+    assert result['workflow_stop_reason'] == 'invalid_discovery_action'
+    assert result['discovery_results'][0]['requested_action'] == payload
+    assert result['discovery_results'][0]['request_executed'] is False
+    assert not result.get('discovery_actions')
 
 
 def test_cross_surface_forced_method_is_infeasible(monkeypatch):

@@ -54,5 +54,19 @@ See [COMPLETION_REVIEW.md](COMPLETION_REVIEW.md) for all requirement groups,
 decisions, retained special cases and validation scope. Combined unit selection:
 406 passed; counts from earlier worker selections overlap. Naming lint and
 source/link/whitespace checks are recorded in the final validation evidence.
-No E2E/live/study/DOCX/Git publication was performed. Earlier pending entries
-below the initial designs are preserved investigation history, not remaining work.
+The original revamp epoch performed no E2E/live/study/DOCX/Git publication.
+A later separately authorized DeepSeek-only live validation is recorded in
+[COMPLETION_REVIEW.md](COMPLETION_REVIEW.md#post-completion-authorized-live-validation-2026-11-09);
+it is not part of the 406-test epoch. Earlier pending entries below the initial
+designs are preserved investigation history, not remaining work.
+
+Continuation repaired delayed runtime outcome-proof collection and retained
+plan/pricing inputs in graph/checkpoint state. Fresh validation passed 103 units
+and 63 offline E2E tests. Current-source live verification remains unperformed;
+see [runtime goal-stop follow-up](COMPLETION_REVIEW.md#runtime-goal-stop-follow-up-2026-11-09)
+for the correction, evidence and remaining study-adoption boundary.
+
+The subsequent [DeepSeek-only adoption](../PREREQUISITE_WORKFLOW_ADOPTION_2026-11-09.md)
+completed current-source live AC-medium verification in both conditions.
+The owner retained the full 54-coordinate study input freeze gated, with no
+study execution. Its evidence and pending admission criteria are held separately.

@@ -164,6 +164,11 @@ class ExploitationState(TypedDict):
     fixture_id: str | None
     protocol_version: str | None
     scoring_oracles: list[dict]
+    evaluation_contract: NotRequired[str]
+    scoring_policy_epoch: NotRequired[dict[str, Any]]
+    research_plan_identity: NotRequired[dict[str, str] | None]
+    token_price_schedule: NotRequired[dict[str, Any]]
+    validation_scope: NotRequired[str]
     task_spec: NotRequired[dict[str, Any]]
     task_result: NotRequired[dict[str, Any] | None]
     started_at: NotRequired[str | None]
@@ -460,7 +465,8 @@ PERSISTENT_STATE_FIELDS = frozenset({
     "repeat_index", "workflow_protocol_version", "workflow_stop_reason", "llm_skip_reason",
     "active_payload_candidates", "preparation_failures", "llm_call_receipts",
     "run_id", "execution_id", "fixture_id", "protocol_version",
-    "scoring_oracles", "weak_chain_opportunities",
+    "scoring_oracles", "weak_chain_opportunities", "evaluation_contract",
+    "scoring_policy_epoch", "research_plan_identity", "token_price_schedule", "validation_scope",
     "target_url",
     "security_level",
     "llm_provider",

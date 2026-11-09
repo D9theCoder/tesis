@@ -1,12 +1,19 @@
 # Prerequisite and evaluation design
 
-Status: **Implemented; requested unit verification complete. E2E/live/study execution unperformed.**
+Status: **Implemented; unit and offline E2E validation recorded. A separately authorized DeepSeek live comparison is recorded; study adoption remains unexecuted.**
 Date: 2026-11-09 (Asia/Jakarta)
 
 This reference describes the authorized task-evaluation approach implemented in
 current source. The unchanged reconciled Chapter 3 retains its recorded historical
 methodology pending a separately authorized manuscript revision. Historical
 executions, scores, receipts and frozen identities remain unchanged.
+
+The [completion review](../completed/prerequisite-evaluation-revamp/COMPLETION_REVIEW.md)
+separates the original unit acceptance, later live comparison and runtime
+goal-stop repair. [Workflow adoption](../completed/PREREQUISITE_WORKFLOW_ADOPTION_2026-11-09.md)
+records fresh AC-medium live verification after the IDOR readiness and freeze
+receipt corrections. The DeepSeek-only 54-coordinate study input freeze remains
+gated by owner choice; earlier live epochs do not validate later changed source.
 
 The implementation plans are:
 

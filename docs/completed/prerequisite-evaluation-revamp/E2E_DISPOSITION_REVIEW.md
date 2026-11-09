@@ -47,3 +47,23 @@ which check context reuse, original-cookie restoration and no reauthentication.
 Naming lint and whitespace checks pass. The E2E definition was parsed but not
 executed; its passing status remains unestablished. Evidence:
 [retry-fixture correction](../../../results/validation/prerequisite-revamp/retry-fixture-correction.json).
+
+## Post-completion live follow-up
+
+Later owner-authorized validation executed the retained offline E2E selection
+(84 passed, one historical-artifact check skipped) and then a live DeepSeek-only
+matrix. The live epoch and per-cell results are recorded in the
+[completion review](COMPLETION_REVIEW.md#post-completion-authorized-live-validation-2026-11-09).
+The two Access Control high cells remain fixture-limited; two Access Control
+medium executions timed out after their verified outcomes. The earlier
+"E2E remains unexecuted" statements describe the original unit-only epoch, not
+this later validation.
+
+## Runtime goal-stop follow-up
+
+The later continuation passed 63 focused offline E2E tests, including two new
+permission-goal cases for Linear and AKG. They exercise current discovery,
+candidate execution, independent controls, goal stopping and artifact export.
+Sources and JUnit evidence are recorded in the
+[runtime goal-stop follow-up](COMPLETION_REVIEW.md#runtime-goal-stop-follow-up-2026-11-09).
+This validation performed no live DVWA or provider execution.

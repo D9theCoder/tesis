@@ -19,5 +19,9 @@ is the maintained documentation location for the parked campaign.
 
 Move a handoff to `docs/active/` when its implementation resumes, or to
 `docs/completed/` when its own required implementation and acceptance checks pass.
-Update links when moving it. The [prospective prerequisite/evaluation handoffs](../completed/prerequisite-evaluation-revamp/)
-remain Upcoming and are separate from this historical campaign.
+Update links when moving it. The [completed prerequisite/evaluation handoffs](../completed/prerequisite-evaluation-revamp/)
+record the implemented replacement workflow and are separate from this historical campaign.
+
+The owner separately held the [DeepSeek prerequisite/task-evaluation study](HANDOFF_PREREQUISITE_STUDY_2026-11-09.md).
+Its 54 coordinates and input definitions are frozen, with no study execution;
+AC-high feasibility and independent restoration evidence remain unproved.
