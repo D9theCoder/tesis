@@ -1,5 +1,7 @@
 # Live reasoning check: GPT-6 Luna and DeepSeek V4.1 Flash 1017
 
+**Historical measured report:** The source-bound observations and recommendations below retain their original epoch and acceptance scope. They do not prescribe current task evaluation or launch gates. See [current policy](summary_en.md).
+
 This is the baseline snapshot before
 [reasoning trace capture was implemented](../completed/reasoning-trace-support-2026-10-26.md).
 That later change adds trace/summary artifact fields. The streaming-default and

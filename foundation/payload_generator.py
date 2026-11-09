@@ -831,6 +831,9 @@ def generate_llm_variants(
             performance=exc.performance,
         )
     except Exception as exc:  # noqa: BLE001 - provider/transport boundary
+        from evaluation.telemetry import TaskProviderBudgetExceeded
+        if isinstance(exc, TaskProviderBudgetExceeded):
+            raise
         logger.warning("Payload generation failed in %s mode: %s", mode, exc)
         retained = getattr(exc, "performance", None)
         if not isinstance(retained, dict):

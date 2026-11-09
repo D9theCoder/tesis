@@ -59,7 +59,7 @@ class TuiConfigCache:
         path = Path(tui_state.CONFIG_PATH)
         raw = self.raw()
         dependencies = []
-        for name in ("scoring_profile", "scoring_oracles"):
+        for name in ("task_spec", "task_catalog", "discovery_settings", "scoring_oracles"):
             for value in (raw.get(name), cli_args.get(name), os.environ.get(f"TESIS_{name.upper()}")):
                 if isinstance(value, str) and value:
                     dependency = Path(os.path.expandvars(value))

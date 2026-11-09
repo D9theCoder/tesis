@@ -1,5 +1,7 @@
 # LLM Runtime Acceleration Acceptance
 
+**Historical measured report:** The source-bound observations and recommendations below retain their original epoch and acceptance scope. They do not prescribe current task evaluation or launch gates. See [current policy](summary_en.md).
+
 This is historical validation evidence. Its cache-hit counts refer to local
 saved-response reuse. Current `cache_metrics_version: provider-input-tokens`
 summaries use `cache_hit_rate` for provider cache-read input / total input and

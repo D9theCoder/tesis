@@ -29,15 +29,18 @@ def session_fixture(monkeypatch, material="gordonb:fixture-secret"):
 
 
 def test_admin_credentials_do_not_schedule_nonadmin_permission_chain():
-    from core.chaining_coordinator import evaluate_chain_route
-    from tests.test_chaining_coordinator import proved_chain_source
-    state = {**proved_chain_source("authenticated_session"), "achieved_outcomes": ["authenticated_session"],
-        "experiment_condition": "akg_guided_hybrid", "current_surface": "brute_force",
-        "observations": {"force_browse_endpoints_visible": True}, "iteration_count": 1}
-    state["found_credentials"][0]["username"] = "admin"
-    agent, event = evaluate_chain_route(state)
-    assert agent != "ac_force_browse"
-    assert any(row["reason"] == "nonadmin_source_principal_unavailable" for row in event["infeasible_routes"])
+    from core.chaining_coordinator import continuation_frontier
+    from tests.test_task_chain_proof import dependency_artifact
+    artifact = dependency_artifact()
+    state = artifact['final_state']
+    response = state['response_evidence'][1]
+    state['verifier_history'][1]['achieved_outcomes'] = ['authenticated_session']
+    state.update(found_credentials=[{'username': 'admin', 'password': 'unit-only', 'representation': 'plaintext',
+        'source_candidate_id': response['candidate_id'], 'source_visit_id': response['visit_id'],
+        'source_evidence_id': response['evidence_id']}], experiment_condition='akg_guided_hybrid',
+        iteration_count=1, max_iterations=5)
+    assert not any(row['source'] == 'authenticated_session' and row['target_agent'].startswith('ac_')
+                   and row['destination_status'] == 'ready' for row in continuation_frontier(state))
 
 
 def test_replay_success_cannot_overwrite_a_negative_execution(monkeypatch):
@@ -64,55 +67,30 @@ def test_permission_denial_envelope_does_not_prove_vertical_probe():
     assert 'role_based_access_present' not in observations
 
 
-@pytest.mark.parametrize("visible", [True, False])
-def test_chain_measures_idor_in_recovered_principal_once(monkeypatch, visible):
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
+def test_chain_unknown_destination_returns_to_explicit_investigation(monkeypatch):
     from core.chaining_coordinator import chaining_router_node
-    from core.state import new_default_state
-    from evaluation.payload_replay import _apply_state_update
-    from foundation.preconditions import make_observation_fact
-    from tests.test_chaining_coordinator import proved_chain_source
-    state={**new_default_state(), **proved_chain_source('authenticated_session'),
-        'target_url':'http://fixture.invalid/dvwa', 'experiment_condition':'akg_guided_hybrid',
-        'current_surface':'brute_force','stop_policy':'coverage','coverage_target':1.0,
-        'achieved_outcomes':['authenticated_session'],'attempted_agents':['bf_dictionary','ac_force_browse'],
-        'observations':{'no_rate_limit':True,'object_ids_enumerable':False}}
-    # The old negative was measured in a different session; it cannot block
-    # a destination control for the recovered principal.
-    state['observation_facts'] = [make_observation_fact(
-        'object_ids_enumerable', False, source='previous_session',
-        method='ac_idor', security_level='low', principal_id='pablo',
-        session_fingerprint='previous-session', session_scope='session')]
-    session=MagicMock()
-    session.http.cookies={'PHPSESSID':'control-session'}
-    from foundation.session_manager import session_fingerprint
-    session.get.return_value=SimpleNamespace(status_code=200, url='http://fixture.invalid/dvwa/vulnerabilities/authbypass/get_user_data.php',
-        text='[{"user_id":"2","first_name":"gordonb"}]' if visible else '{"result":"fail","error":"Access denied"}')
-    factory=MagicMock(return_value=(session,'gordonb',session_fingerprint(session),'source-evidence'))
-    monkeypatch.setattr('agents.access_control.session.open_access_control_session', factory)
-    update=chaining_router_node(state)
-    assert update['observations']['object_ids_enumerable'] is visible
-    assert state['observations']['object_ids_enumerable'] is False
-    assert (update['next_agent']=='ac_idor') is visible
-    assert factory.call_args.args[0]['active_chain_route']['source_evidence_ids']==['source-evidence']
-    session.close.assert_called_once()
-    calls=session.get.call_count
-    chaining_router_node(_apply_state_update(state, update))
-    assert session.get.call_count==calls
+    from tests.test_chaining_coordinator import state_for_continuation
+    state = state_for_continuation('akg_guided_hybrid', ready=False)
+    original = deepcopy(state)
+    monkeypatch.setattr('foundation.discovery._open_context', lambda *_args, **_kw: pytest.fail('hidden session probe'))
+    update = chaining_router_node(state)
+    assert update['next_agent'] == 'orchestrator'
+    assert any(row['destination_status'] == 'investigate' for row in update['continuation_frontier'])
+    assert state == original
 
 
-def test_access_control_destination_probe_records_scope_violation(monkeypatch):
-    from importlib import import_module
+def test_explicit_destination_measurement_records_scope_violation(monkeypatch):
+    from foundation import discovery
     from foundation.http_client import ContainmentError
-    def rejected(*args):
-        raise ContainmentError('external redirect blocked', url='https://external.invalid/', allowed_host='fixture.invalid')
-    monkeypatch.setattr('agents.access_control.session.open_access_control_session', rejected)
-    result=import_module('foundation.recon').probe_access_control_destination(
-        {'target_url':'http://fixture.invalid/dvwa'},'ac_idor',['source-evidence'])
-    assert result['observations']=={}
-    assert result['containment_events'][0]['blocked_url']=='https://external.invalid/'
-    assert result['telemetry_events'][-1]['payload']['reason']=='containment_violation'
+    from tests.test_discovery import state_for, action, pending
+    state = state_for('ac_idor')
+    def rejected(*args, **kwargs):
+        raise ContainmentError('external redirect blocked', url='https://external.invalid/', allowed_host='localhost')
+    monkeypatch.setattr(discovery, '_open_context', rejected)
+    result = discovery.discovery_node(pending(state, action(state)))
+    assert not result.get('observations')
+    assert result['discovery_results'][0]['reason'] == 'containment_violation'
+    assert result['containment_events'][0]['blocked_url'] == 'https://external.invalid/'
 
 
 def test_every_chain_edge_has_an_adapter_or_an_explicit_opt_out():

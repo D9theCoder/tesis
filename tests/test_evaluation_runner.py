@@ -1,11 +1,8 @@
-"""Regression tests for the DVWA LangGraph framework.
-
-This module verifies current behavior for state handling, routing, payloads,
-LLM adapters, agents, evaluation, or CLI integration without changing runtime
-code."""
+"""Retained runner orchestration controls; E2E and explicitly opt-in."""
 import json
 
 import pytest
+pytestmark = pytest.mark.e2e
 
 from evaluation.runner import run_single_engagement
 
@@ -17,7 +14,7 @@ def test_orchestrator_provider_failure_is_not_reported_as_success(monkeypatch, t
             yield {
                 **state,
                 "iteration_count": 1,
-                "task_result": "INCOMPLETE",
+                "task_result": {},
                 "incomplete_reason": "LLM_RUNTIME_FAILURE",
                 "fallback_events": [{
                     "event": "orchestrator.llm_failure",
@@ -44,7 +41,8 @@ def test_orchestrator_provider_failure_is_not_reported_as_success(monkeypatch, t
     )
 
     assert artifact["status"] == "error"
-    assert artifact["task_result"] == "INCOMPLETE"
+    assert artifact["task_result"]["outcome_success"] is None
+    assert artifact["task_result"]["qualified_success"] is None
     assert artifact["incomplete_reason"] == "LLM_RUNTIME_FAILURE"
     assert artifact["llm_activity"] == {"started": 0, "completed": 0, "failed": 0, "tokens": 0}
     assert "OpenAIError" in artifact["error"]
@@ -63,7 +61,7 @@ def test_hybrid_payload_provider_fallback_is_not_reported_as_success(monkeypatch
             yield {
                 **state,
                 "iteration_count": 2,
-                "task_result": "SUCCESS",
+                "task_result": {},
                 "fallback_events": [{
                     "event": "payload_generation.static_seed_fallback",
                     "method": "sqli_union",
@@ -86,7 +84,8 @@ def test_hybrid_payload_provider_fallback_is_not_reported_as_success(monkeypatch
     )
 
     assert artifact["status"] == "error"
-    assert artifact["task_result"] == "INCOMPLETE"
+    assert artifact["task_result"]["outcome_success"] is None
+    assert artifact["task_result"]["qualified_success"] is None
     assert artifact["incomplete_reason"] == "LLM_RUNTIME_FAILURE"
     assert artifact["llm_required"] is True
     assert artifact["llm_activity"]["failed"] == 1

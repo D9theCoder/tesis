@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+pytestmark = pytest.mark.e2e
 
 from tesis import tui_mission, tui_state
 from tesis.model_config import EngagementConfig, ModelConfig

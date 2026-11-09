@@ -252,13 +252,16 @@ models:
 # limitation in telemetry. See docs/reference/sign_in_with_chatgpt.md.
 
 # -----------------------------------------------------------------------------
-# Frozen scoring evaluator (independent of the experiment's model coordinate)
+# Focused attribution reviewer (independent of the experiment model coordinate)
 # Use the same provider/model ID as the run and matrix selectors. Its entry owns
 # the endpoint, API protocol, model ID, and credentials. Review limits are independent.
 # -----------------------------------------------------------------------------
 scoring_mode: ai
-scoring_rubric_version: thesis-scoring
-scoring_profile: {}
+evaluation_contract: task-evaluation
+task_spec: {}
+task_catalog: {}
+# Approved discovery controls are validated and bound to each run/checkpoint.
+discovery_settings: {}
 scoring_oracles: config/oracles/dvwa-candidate-protocols-a000f969edb8d78a5c5d.json
 # Frozen cost accounting for the requested epoch. DeepSeek is billed through
 # the River API; GPT-6 Luna uses an OAuth-authenticated route whose published

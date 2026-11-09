@@ -1,5 +1,7 @@
 # Fix `sqli/medium` — evidenced `static_only` → `hybrid` gate (keep `sqli/high` + `bf/high` quarantined)
 
+**Historical measured report:** The source-bound observations and recommendations below retain their original epoch and acceptance scope. They do not prescribe current task evaluation or launch gates. See [current policy](summary_en.md).
+
 > **Historical task plan:** This document records the medium-SQLi remediation
 > plan based on the August 2026 runs cited below. Its commands, quarantine
 > assumptions, live probes, matrices, and acceptance criteria belong to that

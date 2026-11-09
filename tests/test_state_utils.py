@@ -34,7 +34,6 @@ def test_make_update_materializes_request_and_timing_evidence():
     update = make_update(
         state=state,
         module_name="sqli_time_blind",
-        score=3,
         tried_payloads=["1' AND SLEEP(3)-- -", "1' AND IF(...)"],
         confirmed_vulns=["sqli_time_blind_confirmed"],
         telemetry_events=telemetry,
@@ -76,7 +75,6 @@ def test_duplicate_payload_values_keep_their_distinct_candidate_identity():
     update = make_update(
         state=state,
         module_name="sqli_union",
-        score=0,
         tried_payloads=payloads,
         telemetry_events=[
             exploit_event("sqli_union", payload, 200, False)

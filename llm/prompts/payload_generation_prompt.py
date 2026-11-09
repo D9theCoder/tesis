@@ -30,11 +30,6 @@ def payload_generation_prompt_seeds(static_seeds: list[dict[str, Any]]) -> list[
     ]
 
 
-def _execution_ready_seeds(static_seeds: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Deprecated alias kept for readers of the historical helper name."""
-    return payload_generation_prompt_seeds(static_seeds)
-
-
 def sanitized_template_observations(
     observations: dict[str, Any] | None,
 ) -> dict[str, bool]:

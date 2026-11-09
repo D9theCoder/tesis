@@ -24,6 +24,10 @@ from core.state import ExploitationState
 from foundation.payload_generator import payload_candidate_builder_node
 from foundation.payload_validator import payload_validator_node
 from foundation.recon import recon
+from foundation.discovery import DiscoverySessionStore, discovery_session_scope, discovery_node, discovery_settings, discovery_deadline, _remaining_requests
+from foundation.http_client import target_request_budget, response_resource_scope, TargetRequestBudgetExceeded
+from datetime import datetime, timezone
+from time import monotonic
 from foundation.http_client import (
     capture_containment_events,
     http_request_counters,
@@ -61,7 +65,7 @@ RUNTIME_AGENT_HANDLERS = {
 }
 
 
-def _serialized_http_handler(handler):
+def _serialized_http_handler(handler, store):
     """Wrap a complete node that uses HTTP in the matrix-wide DVWA gate."""
     @wraps(handler)
     def wrapped(state):
@@ -69,9 +73,33 @@ def _serialized_http_handler(handler):
         phase = "recon" if name == "recon" else (
             "destination" if name == "chaining_router_node" else "method")
         method = name if name in RUNTIME_AGENT_HANDLERS else state.get("selected_method")
-        with request_scope(phase=phase, method=method):
-            with serialized_dvwa_node(), capture_containment_events() as events:
-                update = handler(state)
+        task_budget = (state.get("task_spec") or {}).get("budget") or {}
+        requests = task_budget.get("target_requests")
+        counters = http_request_counters() or state.get("http_request_counters") or {}
+        remaining = max(0, requests - int(counters.get("total_requests", 0))) if requests is not None else 2**63 - 1
+        deadline = None
+        if name == "recon":
+            remaining = min(remaining, _remaining_requests(state))
+            deadline = discovery_deadline(state)
+        if task_budget.get("elapsed_seconds") is not None:
+            try:
+                started = datetime.fromisoformat(str(state.get("started_at")))
+                task_deadline = monotonic() + task_budget["elapsed_seconds"] - (datetime.now(timezone.utc) - started).total_seconds()
+                deadline = min(deadline, task_deadline) if deadline is not None else task_deadline
+            except (TypeError, ValueError):
+                deadline = monotonic()
+        with discovery_session_scope(store), response_resource_scope(state), request_scope(phase=phase, method=method):
+            with serialized_dvwa_node(), capture_containment_events() as events, target_request_budget(remaining, deadline=deadline) as quota:
+                try:
+                    update = handler(state)
+                except TargetRequestBudgetExceeded:
+                    update = {"next_agent": "scorer", "workflow_stop_reason": "task_transport_budget_exhausted"}
+                if quota["exhausted"]:
+                    update.update(next_agent="scorer", workflow_stop_reason="task_transport_budget_exhausted")
+        if name == "recon":
+            budget = state.get("discovery_budget") or {}
+            update["discovery_budget"] = {**budget, "target_requests": int(budget.get("target_requests", 0)) + quota["used"],
+                                          "started_at": budget.get("started_at") or datetime.now(timezone.utc).isoformat()}
         update["http_request_counters"] = (
             http_request_counters() or snapshot_http_request_counters())
         recorded = list(update.get("containment_events", []))
@@ -92,14 +120,22 @@ def _record_model_calls(handler):
     def wrapped(state):
         context = current_call_context()
         offset = len(context.records) if context else 0
-        update = handler(state)
+        from evaluation.telemetry import provider_budget_scope, provider_budget_reason, TaskProviderBudgetExceeded
+        reason = provider_budget_reason(state)
+        if reason:
+            return {'next_agent': 'scorer', 'workflow_stop_reason': reason}
+        try:
+            with provider_budget_scope(state):
+                update = handler(state)
+        except TaskProviderBudgetExceeded as exc:
+            update = {'next_agent': 'scorer', 'workflow_stop_reason': exc.reason}
         if context and len(context.records) > offset:
             update["llm_call_receipts"] = redact_secrets(context.records[offset:])
         return update
     return wrapped
 
 
-def route_from_orchestrator(state: ExploitationState) -> Literal["payload_candidate_builder", "scorer"]:
+def route_from_orchestrator(state: ExploitationState) -> Literal["discovery", "chaining_router", "payload_candidate_builder", "scorer"]:
     """Routes from orchestrator output to payload preparation or termination.
 
     Args:
@@ -108,7 +144,7 @@ def route_from_orchestrator(state: ExploitationState) -> Literal["payload_candid
     Returns:
         Name of the next graph node or `END` when execution should stop."""
     next_agent = state.get("next_agent", "scorer")
-    if next_agent in {"payload_candidate_builder", "scorer"}:
+    if next_agent in {"discovery", "chaining_router", "payload_candidate_builder", "scorer"}:
         return next_agent
     if next_agent in RUNTIME_AGENT_NODE_NAMES:
         return "payload_candidate_builder"
@@ -170,15 +206,21 @@ def build_framework(llm_provider: str = "gemini", surface: str = "sqli", checkpo
     # Lazy import to avoid circular dependency: scorer imports from core.state
     # which is imported by graph_builder.
     from core.scorer import scorer
+    store = DiscoverySessionStore()
+    def scoped_decision(state):
+        with discovery_session_scope(store), response_resource_scope(state):
+            return _record_model_calls(orchestrator)(state)
     graph = StateGraph(ExploitationState)
-    graph.add_node("recon", _serialized_http_handler(recon))
-    graph.add_node("orchestrator", _record_model_calls(orchestrator))
+    graph.add_node("discovery", _serialized_http_handler(discovery_node, store))
+    graph.add_conditional_edges("discovery", lambda state: "scorer" if state.get("next_agent") == "scorer" else "orchestrator", {"scorer": "scorer", "orchestrator": "orchestrator"})
+    graph.add_node("recon", _serialized_http_handler(recon, store))
+    graph.add_node("orchestrator", scoped_decision)
     graph.add_node("payload_candidate_builder", _record_model_calls(payload_candidate_builder_node))
     graph.add_node("payload_validator", payload_validator_node)
-    graph.add_node("chaining_router", _serialized_http_handler(chaining_router_node))
+    graph.add_node("chaining_router", _serialized_http_handler(chaining_router_node, store))
     graph.add_node("scorer", scorer)
     for name in RUNTIME_AGENT_NODE_NAMES:
-        graph.add_node(name, _serialized_http_handler(RUNTIME_AGENT_HANDLERS[name]))
+        graph.add_node(name, _serialized_http_handler(RUNTIME_AGENT_HANDLERS[name], store))
         graph.add_edge(name, "chaining_router")
     graph.add_edge(START, "recon")
     graph.add_edge("recon", "orchestrator")

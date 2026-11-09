@@ -245,27 +245,19 @@ class AttackKnowledgeGraph:
         return ""
 
     def _build_graph(self) -> None:
-        # Nodes: surfaces, methods, confirmed methods, outcomes
         """Constructs AKG nodes, method edges, payload profiles, and chain transitions."""
         nodes = [
-            # Entry node
             "unauthenticated",
-            # Surface nodes
             "sqli", "access_control", "brute_force",
-            # Intermediate chain nodes
             "authenticated_session",
-            # Method nodes
             "sqli_union", "sqli_error", "sqli_boolean_blind", "sqli_time_blind",
             "ac_idor", "ac_vertical_escalation", "ac_force_browse",
             "bf_dictionary", "bf_spray",
-            # Confirmed nodes
             "sqli_union_confirmed", "sqli_error_confirmed",
             "sqli_boolean_blind_confirmed", "sqli_time_blind_confirmed",
             "ac_idor_confirmed", "ac_vertical_escalation_confirmed", "ac_force_browse_confirmed",
             "bf_dictionary_confirmed", "bf_spray_confirmed",
-            # Surface confirmed nodes
             "sqli_confirmed", "access_control_confirmed", "brute_force_confirmed",
-            # Outcome nodes
             "credentials_extracted", "admin_session_obtained",
             "data_exfiltrated",
         ]
@@ -273,11 +265,9 @@ class AttackKnowledgeGraph:
         self._attach_payload_profiles()
 
         transitions: list[RawTransition] = [
-            # Entry -> surface (discovery edges)
             {"source": "unauthenticated", "target": "sqli", "priority": 100},
             {"source": "unauthenticated", "target": "access_control", "priority": 100},
             {"source": "unauthenticated", "target": "brute_force", "priority": 100},
-            # Surface -> method (non-chain, discovery edges)
             {"source": "sqli", "target": "sqli_union", "priority": 100},
             {"source": "sqli", "target": "sqli_error", "priority": 100},
             {"source": "sqli", "target": "sqli_boolean_blind", "priority": 100},
@@ -287,7 +277,6 @@ class AttackKnowledgeGraph:
             {"source": "access_control", "target": "ac_force_browse", "priority": 100},
             {"source": "brute_force", "target": "bf_dictionary", "priority": 100},
             {"source": "brute_force", "target": "bf_spray", "priority": 100},
-            # Method -> confirmed (non-chain)
             {"source": "sqli_union", "target": "sqli_union_confirmed", "priority": 50},
             {"source": "sqli_error", "target": "sqli_error_confirmed", "priority": 50},
             {"source": "sqli_boolean_blind", "target": "sqli_boolean_blind_confirmed", "priority": 50},
@@ -297,7 +286,6 @@ class AttackKnowledgeGraph:
             {"source": "ac_force_browse", "target": "ac_force_browse_confirmed", "priority": 50},
             {"source": "bf_dictionary", "target": "bf_dictionary_confirmed", "priority": 50},
             {"source": "bf_spray", "target": "bf_spray_confirmed", "priority": 50},
-            # Method confirmed -> surface confirmed
             {"source": "sqli_union_confirmed", "target": "sqli_confirmed", "priority": 40},
             {"source": "sqli_error_confirmed", "target": "sqli_confirmed", "priority": 40},
             {"source": "sqli_boolean_blind_confirmed", "target": "sqli_confirmed", "priority": 40},
@@ -307,11 +295,9 @@ class AttackKnowledgeGraph:
             {"source": "ac_force_browse_confirmed", "target": "access_control_confirmed", "priority": 40},
             {"source": "bf_dictionary_confirmed", "target": "brute_force_confirmed", "priority": 40},
             {"source": "bf_spray_confirmed", "target": "brute_force_confirmed", "priority": 40},
-            # Non-chain outcomes
             {"source": "sqli_confirmed", "target": "data_exfiltrated", "priority": 30},
             {"source": "brute_force_confirmed", "target": "credentials_extracted", "priority": 30},
             {"source": "access_control_confirmed", "target": "data_exfiltrated", "priority": 30},
-            # Cross-surface chains
             {
                 "source": "brute_force_confirmed",
                 "target": "authenticated_session",
@@ -552,6 +538,40 @@ class AttackKnowledgeGraph:
             return {}
         profile = self.graph.nodes[method_node].get("payload_profile", {})
         return deepcopy(profile) if isinstance(profile, dict) else {}
+
+    def goal_frontier(self, task_spec: dict, method_observations: dict, known_nodes: set[str]) -> list[dict]:
+        """Static guidance towards the declared goal; unknown gates stay unknown.
+
+        This does not mutate topology, activate fixture answers, or authorize an
+        exploit. Eligibility remains with measured method preconditions.
+        """
+        scope = task_spec.get("scope", {})
+        goal = task_spec.get("objective", {}).get("goal_node") or task_spec.get("chain", {}).get("destination_goal")
+        methods = scope.get("methods", [])
+        rows = []
+        for method in methods:
+            if method not in self.graph:
+                continue
+            observations = method_observations.get(method, {})
+            if not isinstance(observations, dict):
+                observations = {}
+            prerequisites = self.METHOD_PRECONDITIONS.get(method, [])
+            unknown = [p for p in prerequisites if not (observations.get(p) is True or observations.get(p) is False
+                       or observations.get(p) in ("true", "false"))]
+            false = [p for p in prerequisites if observations.get(p) is False or observations.get(p) == "false"]
+            distance = None
+            if goal in self.graph:
+                try:
+                    supported = nx.subgraph_view(self.graph, filter_edge=lambda a, b: bool(self.graph.edges[a, b].get("supported", True)))
+                    distance = nx.shortest_path_length(supported, method, goal)
+                except nx.NetworkXNoPath:
+                    pass
+            rows.append({"method": method, "unknown_prerequisites": unknown,
+                         "false_prerequisites": false, "execution_eligible": not unknown and not false,
+                         "goal_distance": distance,
+                         "confirmed": MODULE_TO_KG_NODE.get(method) in known_nodes})
+        return sorted(rows, key=lambda row: (row["confirmed"], bool(row["false_prerequisites"]),
+                      row["goal_distance"] is None, row["goal_distance"] or 0, row["method"]))
 
     def get_next_actions(self, node: str) -> list[dict]:
         """Returns AKG successor nodes for the provided graph node."""

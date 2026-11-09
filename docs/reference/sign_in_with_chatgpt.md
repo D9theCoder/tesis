@@ -1,5 +1,7 @@
 # Sign in with ChatGPT
 
+**Current evaluation:** Task outcome, focused attribution and separate chain/resources use the [canonical policy](summary_en.md). Provider/authentication/containment contracts below remain applicable.
+
 `openai_codex_auth` is an additional provider using official Sign in with
 ChatGPT (SIWC). Existing `openai`, `openai_compatible`, Gemini, and Claude
 profiles keep their authentication paths. The provider name does not imply
@@ -143,7 +145,7 @@ HTTP requests and records that limitation in provider call telemetry. The
 configured request timeout still bounds network waits and is checked while
 reading stream lines. Do not describe its output-token budget as equivalent to
 providers that enforce `max_tokens`. The research conditions, candidate budgets,
-payload validation, containment, agents, and scoring remain unchanged.
+payload validation, containment and fixed agents remain enforced; task evaluation follows the canonical policy.
 [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
 
 Only `response.completed` is successful. Incomplete output, interrupted streams,

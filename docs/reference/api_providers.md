@@ -1,5 +1,7 @@
 # API providers with multiple models
 
+**Current evaluation:** Task outcome, focused attribution and separate chain/resources use the [canonical policy](summary_en.md). Provider/authentication/containment contracts below remain applicable.
+
 Settings can register multiple API providers, each with its own endpoint,
 credential, protocol, and selected models. Existing `models` profiles continue
 to work. `openai_codex_auth` uses the separate
@@ -219,7 +221,7 @@ is selected, conflicting endpoint, credential, model, or protocol overrides are
 rejected. Historical inline evaluators without a profile also remain supported.
 
 Every new execution freezes the complete resolved evaluator settings. Changing
-the provider/model, endpoint, or API format cannot silently regrade an existing
+the provider/model, endpoint, or API format cannot silently reinterpret an existing
 queue: evaluation requires an exact match with that queue's frozen evaluator.
 Keep the original legacy configuration when reviewing an older artifact;
 changing to the new selector creates a distinct frozen evaluator identity.

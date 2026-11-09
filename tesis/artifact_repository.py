@@ -780,11 +780,12 @@ def _metadata_from_record(
     )
     status = _string_value(_metadata_value(record, parent, ("status", "run_status", "state"))) or "unknown"
     try:
-        fields = terminal_status(record)
+        assessment = record.get('contract') == 'task-assessment-receipt' or record.get('artifact_type') in {'thesis_score_receipt', 'thesis_review_status'}
+        fields = terminal_status({}) if assessment else terminal_status(record)
     except (TypeError, ValueError, AttributeError):
         fields = terminal_status({})
         status = "unknown"
-    if fields["execution_status"] and record.get("artifact_type") not in {"thesis_score_receipt", "thesis_review_status"}:
+    if fields["execution_status"] and record.get("artifact_type") not in {"task-assessment-receipt", "thesis_score_receipt", "thesis_review_status"}:
         status = lifecycle_alias(fields["execution_status"])
     elif status == "error" and fields["execution_status"] is None:
         status = "unknown"
@@ -870,9 +871,9 @@ def _metadata_from_record(
         modified_at=modified_at,
         config=MappingProxyType(dict(config)),
         raw=MappingProxyType(dict(record)) if retain_raw else MappingProxyType({}),
-        artifact_type=_string_value(_metadata_value(record, parent, ("artifact_type",))),
+        artifact_type=_string_value(_metadata_value(record, parent, ("artifact_type", "contract"))),
         scoring_mode=_string_value(_metadata_value(record, parent, ("scoring_mode",))),
-        source_path=_string_value(_metadata_value(record, parent, ("source_path",))),
+        source_path=_string_value(_metadata_value(record, parent, ("source_path", "source"))),
         source_sha256=_string_value(_metadata_value(record, parent, ("source_sha256",))),
     )
 
@@ -1038,49 +1039,27 @@ class ArtifactRepository:
             return 0.0
 
     @staticmethod
-    def _latest_bound_receipts(items: list[ArtifactMetadata]) -> list[ArtifactMetadata]:
-        """Keep only current, source-bound receipts per execution and role."""
-        retained: list[ArtifactMetadata] = []
-        latest: dict[tuple[str, str, str], ArtifactMetadata] = {}
-        source_bindings: dict[Path, tuple[str | None, frozenset[str]]] = {}
+    def _source_bound_assessments(items: list[ArtifactMetadata]) -> list[ArtifactMetadata]:
+        """Retain saved assessments without executing a historical grader."""
+        source_paths = {item.path.resolve() for item in items if item.artifact_type != 'task-assessment-receipt'}
+        retained = []
         for item in items:
-            if item.artifact_type != "thesis_score_receipt":
+            if item.artifact_type != 'task-assessment-receipt':
                 retained.append(item)
                 continue
-            if (not item.execution_id or not item.source_path or not item.source_sha256
-                    or item.scoring_mode not in {"human", "ai"}
-                    or item.status.casefold() != "final"):
+            if not item.execution_id or not item.source_path or not item.source_sha256:
                 continue
-            source = Path(item.source_path)
+            source = Path(item.source_path).resolve()
+            if source not in source_paths:
+                continue
             try:
-                source = source.resolve()
-                if source not in source_bindings:
-                    source_bytes = source.read_bytes()
-                    source_hash = sha256(source_bytes).hexdigest()
-                    source_records = _flatten_records(
-                        source,
-                        json.loads(source_bytes.decode("utf-8")),
-                        parent=None,
-                        artifact_kind="single",
-                        item_index=None,
-                        modified_at=ArtifactRepository._mtime(source),
-                        retain_raw=False,
-                    )
-                    execution_ids = frozenset(
-                        record.execution_id for record in source_records if record.execution_id
-                    )
-                    source_bindings[source] = (source_hash, execution_ids)
-            except (OSError, UnicodeError, json.JSONDecodeError):
-                source_bindings[source] = (None, frozenset())
-            source_hash, execution_ids = source_bindings[source]
-            if source_hash != item.source_sha256 or item.execution_id not in execution_ids:
+                raw = source.read_bytes()
+                document = json.loads(raw)
+                if sha256(raw).hexdigest() != item.source_sha256 or document.get('execution_id') != item.execution_id:
+                    continue
+            except (OSError, ValueError, UnicodeError):
                 continue
-            key = (item.execution_id, item.source_sha256, item.scoring_mode)
-            current = latest.get(key)
-            order = (item.sort_timestamp, item.modified_at, str(item.path))
-            if current is None or order > (current.sort_timestamp, current.modified_at, str(current.path)):
-                latest[key] = item
-        retained.extend(latest.values())
+            retained.append(item)
         return retained
 
     def scan(
@@ -1141,7 +1120,7 @@ class ArtifactRepository:
             )
 
         if not self.include_sidecars:
-            items = self._latest_bound_receipts(items)
+            items = self._source_bound_assessments(items)
 
         items.sort(key=lambda item: (-item.sort_timestamp, str(item.path), item.item_index or -1))
         self._cache = tuple(items)

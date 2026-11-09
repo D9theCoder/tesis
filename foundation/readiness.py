@@ -1,15 +1,15 @@
 """Requested versus observed run readiness with a fail-closed decision.
 
-A run is ready only when authentication, the requested security level, every
-required endpoint, and any required form token are observed rather than
-assumed.  A failed or unknown required component blocks method selection and
-candidate execution; the requested coordinate is preserved instead of being
-relabeled as a different level.  Environment failures are never model failures.
+A run can investigate after authentication and the requested security level
+are verified. Method execution additionally requires the applicable endpoint
+and form token to be observed. Failed or unknown execution requirements remain
+gates while permitted discovery can measure them. The requested coordinate is
+preserved; environment failures are never model failures.
 
 The cross-surface evidence rule this gate follows -- evidence is observed in
 this run, never inherited, and absence is a recorded limitation -- is stated in
 ``docs/reference/cross_surface_evidence.md`` and shared with the chaining
-router's destination-precondition measurement.
+router's model-directed destination investigation.
 """
 
 from __future__ import annotations
@@ -278,6 +278,7 @@ def build_readiness(
     observed_paths = observed_endpoint_fragments(endpoints)
     missing = [fragment for fragment in required
                if not any(fragment in path for path in observed_paths)]
+    discovery_setup = setup_state in {"minimal_setup", "model_inspection"}
     reasons: list[dict[str, Any]] = []
     authentication = {
         "requested_principal": requested_principal,
@@ -307,7 +308,11 @@ def build_readiness(
         reasons.append(_reason(REASON_LEVEL_MISMATCH,
                                f"Requested level {requested_level!r} observed as {observed_level!r}.",
                                evidence_refs=["session:security.php"]))
-    if missing and crawl_ok is not False:
+    if missing and discovery_setup:
+        reasons.append(_reason(REASON_ENDPOINT_UNVERIFIED,
+                               "Surface inspection has not completed; investigation remains available.",
+                               severity=ADVISORY_SEVERITY))
+    elif missing and crawl_ok is not False:
         reasons.append(_reason(REASON_ENDPOINT_MISSING,
                                "Required surface endpoints were not observed: " + ", ".join(missing),
                                evidence_refs=[f"endpoint:{fragment}" for fragment in missing]))
@@ -324,7 +329,8 @@ def build_readiness(
                                evidence_refs=token["evidence_refs"]))
     elif token_required and token_present is None:
         reasons.append(_reason(REASON_TOKEN_UNVERIFIED,
-                               "The required brute-force form token could not be verified."))
+                               "The required brute-force form token could not be verified.",
+                               severity=ADVISORY_SEVERITY if discovery_setup and not endpoints else BLOCKING_SEVERITY))
     fixture = {
         "fixture_id": state.get("fixture_id"),
         "protocol_version": state.get("protocol_version"),
@@ -372,7 +378,7 @@ def build_readiness(
     if not restoration_refs:
         reasons.append(_reason(restoration_reason, restoration_detail,
                                severity=ADVISORY_SEVERITY))
-    if crawl_ok is False:
+    if crawl_ok is False and not discovery_setup:
         reasons.append(_reason(REASON_CRAWL_INCOMPLETE,
                                "The reconnaissance crawl did not complete; missing endpoints stay unverified."))
     blocking = any(reason["severity"] == BLOCKING_SEVERITY for reason in reasons)
@@ -399,13 +405,17 @@ def build_readiness(
                 if isinstance(state.get("readiness"), Mapping) else None),
         },
         "setup_state": str(setup_state),
+        "discovery_setup": discovery_setup,
         "reasons": reasons,
         "assessed_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
-def readiness_gate(state_or_receipt: Mapping[str, Any] | None) -> dict[str, Any]:
+def readiness_gate(state_or_receipt: Mapping[str, Any] | None, *,
+                   for_discovery: bool = False, method: str | None = None) -> dict[str, Any]:
     """Return a fail-closed decision for one readiness receipt."""
+    state = state_or_receipt if isinstance(state_or_receipt, Mapping) and "readiness" in state_or_receipt else {}
+    method = method or state.get("selected_method")
     receipt = state_or_receipt
     if isinstance(receipt, Mapping) and "readiness" in receipt:
         receipt = receipt.get("readiness")
@@ -419,6 +429,17 @@ def readiness_gate(state_or_receipt: Mapping[str, Any] | None) -> dict[str, Any]
     status = str(receipt.get("status") or "unknown")
     reasons = [reason for reason in receipt.get("reasons", []) if isinstance(reason, Mapping)]
     blocking = [reason for reason in reasons if reason.get("severity") == BLOCKING_SEVERITY]
+    if receipt.get("discovery_setup") and status == "ready" and not for_discovery:
+        fragments = ({"sqli_union": ["/vulnerabilities/sqli/"], "sqli_error": ["/vulnerabilities/sqli/"],
+                      "sqli_boolean_blind": ["/vulnerabilities/sqli_blind/"], "sqli_time_blind": ["/vulnerabilities/sqli_blind/"],
+                      "ac_idor": ["/vulnerabilities/authbypass/"], "ac_vertical_escalation": ["/vulnerabilities/authbypass/"],
+                      "ac_force_browse": ["/vulnerabilities/authbypass/"],
+                      "bf_dictionary": ["/vulnerabilities/brute/"], "bf_spray": ["/vulnerabilities/brute/"]}.get(method)
+                     or receipt.get("endpoints", {}).get("required", []))
+        observed = receipt.get("endpoints", {}).get("observed", [])
+        if any(not any(fragment in path for path in observed) for fragment in fragments):
+            blocking.append(_reason(REASON_ENDPOINT_UNVERIFIED,
+                                    "The selected method has no inspected endpoint in its current context."))
     if status == "ready" and not blocking:
         return {"decision": "allow", "status": status, "code": "ready", "detail": "", "evidence_refs": []}
     first = (blocking or reasons or [{}])[0]
@@ -445,7 +466,6 @@ def readiness_block_update(gate: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "next_agent": "scorer",
         "selected_method": None,
-        "task_result": "INCOMPLETE",
         "incomplete_reason": code,
         "workflow_stop_reason": str(gate.get("code") or "readiness_not_ready"),
         "execution_status": "failed",

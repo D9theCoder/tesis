@@ -8,6 +8,8 @@ External HTTP and model responses are offline fixtures, never live acceptance.
 """
 from copy import deepcopy
 import json
+import pytest
+pytestmark = pytest.mark.e2e
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -15,6 +17,7 @@ from uuid import uuid4
 
 from evaluation.payload_replay import replay_method_inputs
 from evaluation.reporter import write_json_report
+from evaluation.scoring_evidence import resolve_pointer
 from tests.test_method_agents_e2e import run_control
 
 
@@ -22,14 +25,6 @@ ROOT = Path(os.environ.get(
     'TESIS_PROBE_REPLAY_EVIDENCE',
     'results/validation/probe-replay/offline',
 ))
-
-
-def resolve_pointer(document, pointer):
-    value = document
-    for part in pointer.removeprefix('#/').split('/'):
-        part = part.replace('~1', '/').replace('~0', '~')
-        value = value[int(part)] if isinstance(value, list) else value[part]
-    return value
 
 
 def test_replay_execution_log_redacts_confirmed_credentials(monkeypatch, tmp_path):
@@ -128,7 +123,7 @@ def test_revisited_visits_keep_distinct_queues_probe_and_request_links(monkeypat
                                   response=exploit_response, candidate_id=selected['candidate_id']),
                 ]
                 updates = make_update(
-                    state=state, module_name=method, score=0,
+                    state=state, module_name=method,
                     tried_payloads=[exploit_payload], telemetry_events=events,
                 )
                 snapshot = {**state, **updates}
@@ -139,7 +134,7 @@ def test_revisited_visits_keep_distinct_queues_probe_and_request_links(monkeypat
                     *state.get('response_evidence', []), *updates.get('response_evidence', []),
                 ]
                 snapshot['iteration_count'] = state.get('iteration_count', 0) + 1
-                snapshot['task_result'] = 'SUCCESS' if visit_number == len(visit_candidates) else None
+                snapshot['task_result'] = None
                 snapshot['next_agent'] = 'scorer'
                 previous = snapshot
                 yield snapshot

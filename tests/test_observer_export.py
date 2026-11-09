@@ -20,20 +20,16 @@ def run_record(eid="older-test-id", **fields):
             "final_state": {}, **fields}
 
 
-def test_metrics_and_stored_runtime_dimensions_preserve_nulls(tmp_path):
-    write(tmp_path / "one.json", run_record("one", method_score=2, exploitation_score=1,
-        selected_method=None, final_state={"selected_method": "sqli_union"},
-        composite_score=1.25, consistency_score=0,
-        report={"summary": {"token_cost": 0.5, "metric_availability": {"token_cost": True}}}))
-    write(tmp_path / "two.json", run_record("two", token_cost=0))
-    projection = build_projection(ArtifactCatalog({"flat": tmp_path}, {}))
-    one = next(r for r in projection["runs"] if r["identity"]["execution_id"] == "one")
-    assert one["identity"]["selected_method"] == "sqli_union"
-    assert one["runtime_scores"]["components"]["Smethod"] == 2
-    assert one["runtime_scores"]["components"]["Spayload"] is None
-    assert one["runtime_scores"]["components"]["Srun"] == 1.25
-    assert projection["metrics"]["token_cost"] == {
-        "mean": .5, "n_available": 1, "n_unavailable": 1, "unavailable_reasons": {"legacy_numeric": 1}}
+def test_historical_runtime_values_remain_read_only_without_current_outcomes(tmp_path):
+    write(tmp_path / 'one.json', run_record('one', selected_method=None,
+        final_state={'selected_method': 'sqli_union'}, composite_score=1.25,
+        composite_components={'Smethod': 2, 'Spayload': None}))
+    projection = build_projection(ArtifactCatalog({'flat': tmp_path}, {}))
+    one = projection['runs'][0]
+    assert one['identity']['selected_method'] == 'sqli_union'
+    assert one['task_result'] is None
+    assert one['historical']['recorded_components'] == {'Smethod': 2, 'Spayload': None}
+    assert one['historical']['recorded_composite'] == 1.25
 
 
 def test_config_secrets_in_status_details_are_redacted_without_changing_hash(tmp_path):

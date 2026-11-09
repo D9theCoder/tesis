@@ -1,5 +1,7 @@
 # LLM caching and input-token metrics
 
+**Current evaluation:** Task outcome, focused attribution and separate chain/resources use the [canonical policy](summary_en.md). Provider/authentication/containment contracts below remain applicable.
+
 TESIS distinguishes provider prompt caching from its coordinate-local response
 cache. The provider may reuse computation for a matching input prefix while
 generating a fresh response. TESIS never shares saved model answers between

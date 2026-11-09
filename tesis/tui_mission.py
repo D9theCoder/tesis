@@ -89,7 +89,7 @@ _STAGE_DESCRIPTIONS = {
     "payload_validator": "Validate scope and provenance",
     "method_agent": "Execute and verify the method",
     "chaining_router": "Route confirmed outcomes",
-    "scorer": "Score and write artifacts",
+    "scorer": "Evaluate task and publish evidence",
 }
 
 

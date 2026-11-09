@@ -10,8 +10,10 @@ import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import wraps
 from copy import deepcopy
+from time import monotonic
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -22,9 +24,27 @@ HTTP_ACCOUNTING_POLICY_VERSION = 'http-accounting'
 HTTP_PHASES = ("recon", "destination", "method", "verification", "token", "other")
 HTTP_ROLES = ("detection_control", "candidate", "independent_control", "candidate_verification", "other")
 _HTTP_COUNTER: ContextVar[dict | None] = ContextVar("http_request_counter", default=None)
+_HTTP_BUDGET: ContextVar[dict | None] = ContextVar("http_request_budget", default=None)
 _HTTP_SCOPE: ContextVar[dict] = ContextVar("http_request_scope", default={
     "phase": "other", "role": "other", "method": None,
 })
+
+
+_RESPONSE_RESOURCE_STATE: ContextVar[dict | None] = ContextVar("response_resource_state", default=None)
+
+@contextmanager
+def response_resource_scope(state: dict):
+    token = _RESPONSE_RESOURCE_STATE.set(state)
+    try:
+        yield
+    finally:
+        _RESPONSE_RESOURCE_STATE.reset(token)
+
+
+def response_resource_receipt(timestamp: str | None = None) -> dict:
+    from evaluation.telemetry import snapshot_resources
+    at = timestamp or datetime.now(timezone.utc).isoformat()
+    return {"timestamp": at, "resource_snapshot": snapshot_resources(_RESPONSE_RESOURCE_STATE.get(), timestamp=at)}
 
 
 def _blank_http_counter() -> dict:
@@ -101,6 +121,38 @@ def request_scope(*, phase: str | None = None, role: str | None = None, method: 
         yield current
     finally:
         _HTTP_SCOPE.reset(token)
+
+
+@contextmanager
+def target_request_budget(max_requests: int, *, deadline: float | None = None):
+    """Bound physical dispatches, including token retries and every redirect hop."""
+    if type(max_requests) is not int or max_requests < 0:
+        raise ValueError("max_requests must be a non-negative integer")
+    parent = _HTTP_BUDGET.get()
+    budget = {"remaining": max_requests, "used": 0, "deadline": deadline,
+              "parent": parent, "exhausted": False}
+    token = _HTTP_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _HTTP_BUDGET.reset(token)
+
+
+def _claim_target_request() -> None:
+    budgets = []
+    current = _HTTP_BUDGET.get()
+    while current is not None:
+        budgets.append(current)
+        current = current["parent"]
+    for budget in budgets:
+        if budget["remaining"] <= 0 or (
+            budget["deadline"] is not None and monotonic() >= budget["deadline"]
+        ):
+            budget["exhausted"] = True
+            raise TargetRequestBudgetExceeded("target request or time budget exhausted")
+    for budget in budgets:
+        budget["remaining"] -= 1
+        budget["used"] += 1
 
 
 def http_accounted(*, phase: str | None = None, role: str | None = None, method: str | None = None):
@@ -194,6 +246,10 @@ class TransportError(Exception):
     """Raised when a network-level error occurs (DNS failure, refused connection, etc.)."""
 
 
+class TargetRequestBudgetExceeded(TransportError):
+    """A physical target dispatch was stopped before sending an excess request."""
+
+
 class RequestTimeoutError(Exception):
     """Raised when an HTTP request exceeds the configured timeout."""
 
@@ -239,6 +295,8 @@ class RequestResult:
 
     response: httpx.Response
     elapsed_ms: float
+    timestamp: str | None = None
+    resource_snapshot: dict | None = None
 
     @property
     def status_code(self) -> int:
@@ -407,6 +465,7 @@ class HTTPClient:
             current_url = url
             request_kwargs = dict(kwargs)
             for _ in range(6):
+                _claim_target_request()
                 _record_http_dispatch()
                 try:
                     resp = self._client.request(
@@ -459,7 +518,7 @@ class HTTPClient:
         except httpx.InvalidURL as exc:
             raise ValueError(f"Invalid URL: {url}") from exc
 
-        return RequestResult(response=resp, elapsed_ms=elapsed_ms)
+        return RequestResult(response=resp, elapsed_ms=elapsed_ms, **response_resource_receipt())
 
     def _is_in_scope(self, url: str) -> bool:
         """Return whether *url* stays on the configured DVWA host and port."""

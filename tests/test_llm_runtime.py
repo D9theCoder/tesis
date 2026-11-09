@@ -89,6 +89,53 @@ def test_cache_reuses_only_valid_output_within_one_coordinate(monkeypatch):
     assert context.records[1]["cache_hit"] is True
 
 
+@pytest.mark.parametrize('budget,reason', [({'provider_requests': 1}, 'task_provider_request_budget_exhausted'),
+                                         ({'tokens': 5}, 'task_token_budget_exhausted')])
+def test_frozen_budget_prevents_a_second_physical_call(monkeypatch, budget, reason):
+    from evaluation.telemetry import provider_budget_scope, TaskProviderBudgetExceeded
+    client = _FakeClient(contents=['{"value":"ok"}'])
+    settings = []
+    def factory(*args, **kwargs):
+        settings.append(kwargs)
+        return client
+    monkeypatch.setattr('llm.runtime.get_llm', factory)
+    runtime = LLMRuntime(max_concurrency=1)
+    with runtime.coordinate(coordinate_id='budget-unit', default_provider='openai',
+        model_profiles={'openai': {'max_retries': 9}},
+        role_settings={'orchestrator': RoleSettings(structured_output='json_prompt')}) as context:
+        with provider_budget_scope({'task_spec': {'budget': budget}}):
+            assert _invoke(runtime, context).parsed == {'value': 'ok'}
+            with pytest.raises(TaskProviderBudgetExceeded) as stopped:
+                _invoke(runtime, context)
+            assert stopped.value.reason == reason
+    assert client.calls == 1
+    assert all(config['max_retries'] == 0 for config in settings)
+    assert sum(record['provider_requests'] for record in context.records) == 1
+    runtime.close()
+
+
+def test_request_budget_counts_runtime_retry_before_retry_dispatch(monkeypatch):
+    from evaluation.telemetry import provider_budget_scope
+    class RateLimited(_FakeClient):
+        def invoke(self, messages):
+            self.calls += 1
+            error = RuntimeError('rate limited')
+            error.status_code = 429
+            raise error
+    client = RateLimited(contents=[])
+    monkeypatch.setattr('llm.runtime.get_llm', lambda *_args, **_kw: client)
+    runtime = LLMRuntime(max_concurrency=1, rate_limit_config={'rate_limit_retries': 3, 'rate_limit_retry_budget_s': 10})
+    with runtime.coordinate(coordinate_id='retry-budget-unit', default_provider='openai',
+        role_settings={'orchestrator': RoleSettings(structured_output='json_prompt')}) as context:
+        with provider_budget_scope({'task_spec': {'budget': {'provider_requests': 1}}}):
+            with pytest.raises(RuntimeError):
+                _invoke(runtime, context)
+    assert client.calls == 1
+    assert context.records[0]['provider_requests'] == 1
+    assert len(context.records[0]['attempt_records']) == 1
+    runtime.close()
+
+
 def test_invalid_output_is_not_cached_and_schema_version_invalidates(monkeypatch):
     client = _FakeClient(contents=["not-json", '{"value":"ok"}', '{"value":"new"}'])
     monkeypatch.setattr("llm.runtime.get_llm", lambda *_args, **_kwargs: client)

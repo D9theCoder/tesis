@@ -46,17 +46,8 @@ from agents.state_utils import candidate_budget_receipt, validated_payload_candi
 from foundation.session_manager import dvwa_credentials
 from foundation.http_client import http_request_accounting, snapshot_http_request_counters
 from core.knowledge_graph import AttackKnowledgeGraph, get_attack_knowledge_graph
-from core.scorer import (
-    COMPOSITE_SCOPE,
-    build_score_report,
-    run_scope_composite,
-    run_scope_score_components,
-)
-from evaluation.method_verdicts import (
-    SCORE_UNAVAILABLE_REASON,
-    measured_negative_summary,
-    measured_negative_verdicts,
-)
+from core.scorer import build_score_report
+from core.evaluation_contracts import TASK_CONTRACT, execution_task_spec
 from core.state import (
     CHECKPOINT_SCHEMA_VERSION,
     STATE_SCHEMA_VERSION,
@@ -65,14 +56,16 @@ from core.state import (
 from evaluation.diagnostics import diagnose_quality
 from evaluation.failure_logger import write_failure_artifact
 from core.run_status import terminal_status, lifecycle_alias, reason as status_reason, FAILURE_REASONS
-from evaluation.manual_scoring_sheet import manual_scoring_rows
+from evaluation.scoring_evidence import candidate_evidence_rows
 from evaluation.reporter import (
     build_candidate_dispositions,
     link_exported_request_evidence,
+    publish_task_result,
     write_events_jsonl,
     write_json_report,
 )
-from evaluation.telemetry import RunTelemetry, stable_sha256
+from evaluation.telemetry import (RunTelemetry, stable_sha256, resource_accounting,
+    prepare_checkpoint_resources, apply_checkpoint_resources, elapsed_milliseconds)
 from llm.diagnostics import format_failure_line
 from llm.runtime import (
     LLMRuntime,
@@ -636,60 +629,15 @@ def _final_candidate_request_rows(final_state: dict[str, Any]) -> list[dict[str,
 
 
 def _terminal_incomplete_reason(final_state: dict[str, Any]) -> str | None:
-    """Read terminal aliases; only known execution errors fail the run."""
-    if final_state.get("execution_status") == "failed":
-        return (final_state.get("execution_reason") or {}).get("code") or "RUNTIME_FAILURE"
-    if any(row.get("status_code") is None for row in _final_candidate_request_rows(final_state)):
-        return "TARGET_REQUEST_FAILURE"
-    result = str(final_state.get("task_result") or "").strip().upper()
-    reason = str(final_state.get("incomplete_reason") or "").strip()
-    if result == "SUCCESS":
-        return None
-    if result == "INCOMPLETE":
-        return reason or "NO_CANDIDATE_CONFIRMATION"
-    if result:
-        # Unknown terminal values (FAILED, ERROR, or malformed values) must
-        # never fall through to the success branch.
-        return reason or f"INVALID_TASK_RESULT:{result}"
-    if reason:
-        return reason
-    return None
+    """Execution failures are independent of a task's binary outcome."""
+    if final_state.get('execution_status') == 'failed':
+        return (final_state.get('execution_reason') or {}).get('code') or 'RUNTIME_FAILURE'
+    if any(row.get('status_code') is None for row in _final_candidate_request_rows(final_state)):
+        return 'TARGET_REQUEST_FAILURE'
+    reason = final_state.get('incomplete_reason')
+    return str(reason) if reason and reason in FAILURE_REASONS else None
 
 
-def _run_scope_scoring(final_state: dict, summary: dict) -> dict:
-    """Return the run-scope score fields one artifact records.
-
-    ``Schain`` is the run's best chain grade across every visit, so a completed
-    chain route stays visible at run level -- a chain visit is by definition a
-    method other than the selected one. A coordinate whose every in-scope
-    precondition was measured false by a sent bounded control is a decisive
-    negative, so its composite is undefined with a reason rather than zero, which
-    would be indistinguishable from a run that executed a method and scored
-    nothing.
-    """
-    components = run_scope_score_components(final_state)
-    composite = run_scope_composite(final_state)
-    selected_method = final_state.get("selected_method")
-    chain_score = components["Schain"] if components is not None else int(
-        dict(final_state.get("chain_scores") or {}).get(selected_method, 0) or 0)
-    verdicts = measured_negative_verdicts(final_state)
-    negative = measured_negative_summary(final_state, verdicts)
-    composite_score = composite if composite is not None else 0
-    availability = dict(summary.get("metric_availability") or {})
-    unavailable = dict(summary.get("metric_unavailable_reason") or {})
-    if negative["complete"]:
-        composite_score = None
-        availability["composite_score"] = False
-        unavailable["composite_score"] = SCORE_UNAVAILABLE_REASON
-    return {
-        "chain_score": chain_score,
-        "composite_score": composite_score,
-        "composite_components": components,
-        "method_verdicts": dict(verdicts),
-        "measured_negative": dict(negative),
-        "metric_availability": availability,
-        "metric_unavailable_reason": unavailable,
-    }
 
 
 def _validated_research_plan_identity(value: dict[str, Any] | None) -> dict[str, str] | None:
@@ -753,8 +701,10 @@ def run_single_engagement(
     experiment_id: str | None = None,
     scoring_mode: str = "human",
     scoring_evaluator: dict[str, Any] | None = None,
-    scoring_rubric_version: str = "thesis-scoring",
-    scoring_profile: dict[str, Any] | None = None,
+    evaluation_contract: str = TASK_CONTRACT,
+    task_spec: dict[str, Any] | None = None,
+    task_catalog: dict[str, Any] | None = None,
+    discovery_settings: dict[str, Any] | None = None,
     scoring_oracles: list[dict[str, Any]] | None = None,
     scoring_policy_epoch: dict[str, Any] | None = None,
     token_price_schedule: dict[str, Any] | None = None,
@@ -812,6 +762,10 @@ def run_single_engagement(
         raise ValueError("a selection-block run must not declare target_method")
     if block == "forced" and not target_method:
         raise ValueError("a forced-method run requires target_method")
+    from foundation.discovery import discovery_settings as resolve_discovery_settings
+    if discovery_settings is not None and not isinstance(discovery_settings, Mapping):
+        raise ValueError("discovery_settings must be a mapping")
+    discovery_settings = resolve_discovery_settings({'discovery_settings': discovery_settings})
     scoring_policy_epoch = deepcopy(scoring_policy_epoch or {})
     token_price_schedule = deepcopy(token_price_schedule or {})
     fixture_restoration_evidence = fixture_evidence_for_level(
@@ -844,7 +798,7 @@ def run_single_engagement(
         "graph_build_version": GRAPH_BUILD_VERSION,
         "state_schema_version": STATE_SCHEMA_VERSION,
         "checkpoint_schema_version": CHECKPOINT_SCHEMA_VERSION,
-        "scoring_rubric_version": scoring_rubric_version,
+        "evaluation_contract": evaluation_contract,
         "scoring_policy": scoring_policy_epoch,
         "source_hashes_sha256": source_hashes_sha256,
         "fixture_restoration_sha256": fixture_restoration_sha256,
@@ -859,8 +813,12 @@ def run_single_engagement(
     from evaluation.thesis_scoring import validate_scoring_config
     validate_scoring_config(scoring_mode, scoring_evaluator or {})
     from evaluation.scoring_evidence import validate_evidence_config
-    scoring_profile, scoring_oracles = deepcopy(scoring_profile or {}), deepcopy(scoring_oracles or [])
-    validate_evidence_config(scoring_rubric_version, scoring_profile, scoring_oracles)
+    task_spec = execution_task_spec(task_spec=task_spec, task_catalog=task_catalog,
+        surface=surface, security_level=security_level, target_url=target_url,
+        fixture_id=fixture_id, protocol_version=protocol_version, target_method=target_method,
+        max_iterations=max_iterations, resume=resume, frozen_at=_now_iso())
+    task_spec, scoring_oracles = deepcopy(task_spec), deepcopy(scoring_oracles or [])
+    validate_evidence_config(evaluation_contract, task_spec, scoring_oracles)
     execution_id = execution_id or new_execution_id()
     cancellation_token = cancellation_token or CancellationToken()
     runtime_events: list[dict[str, Any]] = []
@@ -895,8 +853,9 @@ def run_single_engagement(
     # resume/checkpoint flags the run uses a random execution_id thread on the
     # process-local MemorySaver and never touches SQLite.
     coordinate = {
-        "scoring_rubric_version": scoring_rubric_version,
-        "scoring_profile": scoring_profile, "scoring_oracles": scoring_oracles,
+        "discovery_settings": discovery_settings,
+        "evaluation_contract": evaluation_contract,
+        "task_spec": task_spec, "scoring_oracles": scoring_oracles,
         "scoring_policy_epoch": scoring_policy_epoch, "token_price_schedule": token_price_schedule,
         "policy_epoch": policy_epoch,
         "recorded_payload_policy": recorded_payload_policy,
@@ -1150,7 +1109,19 @@ def run_single_engagement(
     runtime_event_emitter = emit_runtime_activity
 
     started_at = _now_iso()
-    started_clock = perf_counter()
+    resource_capture = runtime_stack.enter_context(resource_accounting(started_at=started_at,
+        http_counter=live_http_counter, call_context=call_context))
+    segment_started_clock = perf_counter()
+    resource_history = None
+    resume_state_validated = False
+    if partial_graph_resume:
+        started_at = None
+        resource_capture.update(started_at=None, provider_history_available=False)
+        resource_history = {'started_at_available': False, 'target_requests_available': False,
+                            'provider_receipts_available': False}
+        if live_http_counter is not None:
+            live_http_counter.update(resume_history_available=False,
+                                    resume_accounting_reason='checkpoint_accounting_not_restored')
     telemetry = RunTelemetry(run_id=run_id)
     reporter = None
     if live_display:
@@ -1220,9 +1191,13 @@ def run_single_engagement(
             app = build_framework(llm_provider=llm_provider, surface=surface)
         init_state = {
             **new_default_state(),
-            "scoring_rubric_version": scoring_rubric_version, "scoring_profile": scoring_profile,
+            "evaluation_contract": evaluation_contract, "task_spec": task_spec,
             "scoring_oracles": scoring_oracles, "fixture_id": fixture_id, "protocol_version": protocol_version,
             "run_id": run_id, "execution_id": execution_id,
+            "started_at": started_at,
+            "discovery_settings": deepcopy(discovery_settings),
+            "scoring_policy_epoch": scoring_policy_epoch,
+            "token_price_schedule": token_price_schedule,
             "target_url": target_url,
             "security_level": security_level,
             "llm_provider": llm_provider,
@@ -1277,12 +1252,22 @@ def run_single_engagement(
             # The resumed initial snapshot includes receipts for completed work.
             # Only newly appended validation events can freeze a method input.
             seen_events = len(snapshot.values.get("telemetry_events", []))
-            restored_receipts = list(snapshot.values.get("llm_call_receipts", []))
+            final_state = dict(snapshot.values)
             try:
-                call_context.restore_receipts(restored_receipts)
+                prepared = prepare_checkpoint_resources(snapshot.values, coordinate=coordinate,
+                    run_id=run_id, execution_id=execution_id, resumed_at=_now_iso())
+                apply_checkpoint_resources(prepared, http_counter=live_http_counter,
+                    call_context=call_context, resource_capture=resource_capture)
+                resume_state_validated = True
             except (TypeError, ValueError) as exc:
                 raise _ResumeFailed(str(exc)) from exc
+            restored_receipts = prepared['provider_receipts']
+            started_at = prepared['started_at']
+            resource_history = prepared['history']
             emit("run.resumed", data={"restored_provider_calls": len(restored_receipts),
+                "original_started_at": started_at,
+                "restored_target_requests": prepared['history']['restored']['target_requests'],
+                "unavailable_budget_fields": prepared['unavailable_budget_fields'],
                 "resume_request_execution_id": resume_request_execution_id})
             pending = set(getattr(snapshot, "next", None) or ())
             unsafe = sorted(n for n in pending if n not in SAFE_RESUME_NODES)
@@ -1293,6 +1278,9 @@ def run_single_engagement(
                     "effects (recon, orchestrator, candidate builder, method agents); "
                     "re-run without --resume; refusing resume"
                 )
+            if prepared['unavailable_budget_fields']:
+                raise _ResumeFailed("checkpoint accounting is unavailable for frozen task budgets: " +
+                    ", ".join(prepared['unavailable_budget_fields']))
             if not pending:
                 final_state = dict(snapshot.values)
                 resumed_from_graph_checkpoint = True
@@ -1461,7 +1449,7 @@ def run_single_engagement(
             # successful experimental run. Mark it explicitly so the TUI and
             # matrix aggregate cannot report a false positive.
             final_state = dict(final_state)
-            final_state["task_result"] = "INCOMPLETE"
+            final_state["task_result"] = {}
             final_state["incomplete_reason"] = "LLM_RUNTIME_FAILURE"
             error_type = str(hidden_failure.get("error_type") or "LLMError")
             error = (
@@ -1504,7 +1492,7 @@ def run_single_engagement(
             # Only explicit execution failures enter this branch. A missing
             # confirmed security finding cannot make a normal completion fail.
             final_state = dict(final_state)
-            final_state["task_result"] = "INCOMPLETE"
+            final_state["task_result"] = {}
             final_state["incomplete_reason"] = terminal_incomplete_reason
             error = f"Execution failed: {terminal_incomplete_reason}"
             status = "error"
@@ -1514,7 +1502,7 @@ def run_single_engagement(
                 event_type="run.failed",
                 status="error",
                 payload={
-                    "task_result": "INCOMPLETE",
+                    "task_result": {},
                     "reason": terminal_incomplete_reason,
                 },
             )
@@ -1523,7 +1511,7 @@ def run_single_engagement(
                 node="runner",
                 message=error,
                 data={
-                    "task_result": "INCOMPLETE",
+                    "task_result": {},
                     "reason": terminal_incomplete_reason,
                 },
             )
@@ -1533,7 +1521,7 @@ def run_single_engagement(
             # Keeping such a run successful would make a partial experiment
             # indistinguishable from a completed model-backed run.
             final_state = dict(final_state)
-            final_state["task_result"] = "INCOMPLETE"
+            final_state["task_result"] = {}
             final_state["incomplete_reason"] = "LLM_RUNTIME_FAILURE"
             error = (
                 format_failure_line(provider_failure)
@@ -1566,7 +1554,7 @@ def run_single_engagement(
             # but it is not a successful hybrid experiment because the model
             # requested by the coordinate did not complete its call.
             final_state = dict(final_state)
-            final_state["task_result"] = "INCOMPLETE"
+            final_state["task_result"] = {}
             final_state["incomplete_reason"] = "LLM_RUNTIME_FAILURE"
             error = (
                 format_failure_line(provider_failure)
@@ -1602,7 +1590,7 @@ def run_single_engagement(
             # model-backed by contract. A graph that reaches a terminal state
             # without a callback is the original false-success failure mode.
             final_state = dict(final_state)
-            final_state["task_result"] = "INCOMPLETE"
+            final_state["task_result"] = {}
             final_state["incomplete_reason"] = "LLM_NOT_CALLED"
             error = "LLM call required by payload mode but no provider call was observed"
             status = "error"
@@ -1625,7 +1613,7 @@ def run_single_engagement(
             # explicit failure callback was emitted, and must not be shown as
             # a successful model-backed run.
             final_state = dict(final_state)
-            final_state["task_result"] = "INCOMPLETE"
+            final_state["task_result"] = {}
             final_state["incomplete_reason"] = "LLM_ACTIVITY_INCOMPLETE"
             error = "LLM provider activity started but did not complete"
             status = "error"
@@ -1646,23 +1634,23 @@ def run_single_engagement(
             status = "success"
             error = None
             if terminal_incomplete_reason:
-                final_state = {**final_state, "task_result": "INCOMPLETE",
+                final_state = {**final_state, "task_result": {},
                     "incomplete_reason": terminal_incomplete_reason}
-        report = build_score_report(final_state).to_dict()
+        report = build_score_report(final_state)
         report["summary"].update(final_state.get("summary", {}))
         report["surface_scores"] = final_state.get("surface_scores", {})
         if reporter:
             reporter.finalize(report)
     except CancellationRequested:
         final_state = final_state or init_state or new_default_state()
-        report = build_score_report(final_state).to_dict()
+        report = build_score_report(final_state)
         status = "cancelled"
         error = None
         emit("run.cancelled", message="Cancellation requested; latest safe state retained")
     except _ResumeFailed as exc:
-        final_state = dict(final_state or new_default_state())
-        final_state.update({"task_result": "INCOMPLETE", "incomplete_reason": "RESUME_REFUSED"})
-        report = build_score_report(final_state).to_dict()
+        final_state = dict(final_state if resume_state_validated else init_state or new_default_state())
+        final_state.update({"task_result": {}, "incomplete_reason": "RESUME_REFUSED"})
+        report = build_score_report(final_state)
         status = "error"
         error = f"{type(exc).__name__}: {exc}"
         emit("run.failed", node="runner", message=str(exc), data={"error_type": "_ResumeFailed"})
@@ -1682,10 +1670,10 @@ def run_single_engagement(
             "evasion_mode": evasion_mode,
             "evasion_max_retries": evasion_max_retries,
             "evasion_cooldown_threshold": evasion_cooldown_threshold,
-            "task_result": "INCOMPLETE",
+            "task_result": {},
             "incomplete_reason": "TARGET_TRANSPORT_FAILURE" if type(exc).__name__ in {"TransportError", "RequestTimeoutError"} else "RUNNER_EXCEPTION",
         })
-        report = build_score_report(final_state).to_dict()
+        report = build_score_report(final_state)
         status = "error"
         error = f"{type(exc).__name__}: {exc}\n{format_exc()}"
         telemetry.emit(
@@ -1708,47 +1696,13 @@ def run_single_engagement(
         reporter.stop()
 
     ended_at = _now_iso()
-    duration_ms = int((perf_counter() - started_clock) * 1000)
+    duration_ms = elapsed_milliseconds(started_at, ended_at)
     if diagnose:
-        summary = report.get("summary", {}) if isinstance(report, dict) else {}
-        module_scores = report.get("module_scores", {}) if isinstance(report, dict) else {}
-        score_map = {
-            name: int(payload.get("score", 0))
-            for name, payload in module_scores.items()
-            if isinstance(payload, dict)
-        }
-        diagnostics = diagnose_quality(
-            scores=score_map,
-            total_iterations_used=int(summary.get("total_iterations_used", 0) or 0),
-            highest_outcome=summary.get("highest_impact_outcome"),
-        )
-        if isinstance(summary, dict):
-            summary["diagnostics"] = diagnostics
-
-    summary = report.get("summary", {}) if isinstance(report, dict) else {}
-    method_scores = dict(final_state.get("method_scores", {}))
-    payload_scores = dict(final_state.get("payload_scores", {}))
-    exploitation_scores = dict(final_state.get("exploitation_scores", {}))
-    chain_scores = dict(final_state.get("chain_scores", {}))
-    selected_method = final_state.get("selected_method")
-    method_score = method_scores.get(selected_method, 0)
-    exploitation_score = exploitation_scores.get(selected_method, 0)
-    chain_score = chain_scores.get(selected_method, 0)
-    # Run-scope Srun and measured-negative verdicts; see _run_scope_scoring.
-    scoring = _run_scope_scoring(final_state, summary)
-    chain_score = scoring["chain_score"]
-    composite_score = scoring["composite_score"]
-    run_components = scoring["composite_components"]
-    method_verdicts = scoring["method_verdicts"]
-    measured_negative = scoring["measured_negative"]
-    metric_availability = scoring["metric_availability"]
-    metric_unavailable_reason = scoring["metric_unavailable_reason"]
-    attempts_mean = summary.get("mean_attempts_to_success")
-    metric_availability["attempts_to_success"] = attempts_mean is not None
-    if attempts_mean is None:
-        metric_unavailable_reason["attempts_to_success"] = (
-            metric_unavailable_reason.get("mean_attempts_to_success") or "no_confirmed_success"
-        )
+        report['diagnostics'] = diagnose_quality(final_state)
+    summary = report.get('summary', {})
+    selected_method = final_state.get('selected_method')
+    metric_availability = {}
+    metric_unavailable_reason = {}
     llm_activity = _llm_activity(runtime_events, restored_receipts)
     llm_performance = [dict(row) for row in call_context.records]
     llm_performance_summary = call_context.performance_summary()
@@ -1777,6 +1731,12 @@ def run_single_engagement(
         model_call_requirements, stage="validation", role="payload_generator"
     )
     state_receipts = {
+        **{key: redact_secrets(final_state[key]) for key in final_state
+           if key.startswith(("discovery_", "continuation_"))},
+        "task_spec": task_spec,
+        "method_visits": list(final_state.get("method_visits") or []),
+        "selection_history": list(final_state.get("selection_history") or []),
+        "finding_claims": list(final_state.get("finding_claims") or []),
         "readiness": readiness,
         "selection_rejections": list(final_state.get("selection_rejections", []) or []),
         "observation_facts": list(final_state.get("observation_facts", []) or []),
@@ -1804,6 +1764,7 @@ def run_single_engagement(
 
     artifact = {
         "schema_version": 'execution',
+        "resource_history": resource_history,
         "workflow": workflow_progress(final_state),
         "execution_id": execution_id,
         "run_id": run_id,
@@ -1847,26 +1808,14 @@ def run_single_engagement(
         "selected_method": selected_method,
         "viable_methods": list(final_state.get("viable_methods", [])),
         "akg_path": list(final_state.get("akg_path", [])),
-        "method_score": method_score,
-        "payload_scores": payload_scores,
-        "exploitation_score": exploitation_score,
-        "chain_score": chain_score,
         "payload_validity_rate": summary.get("payload_validity_rate"),
-        "payload_execution_success_rate": summary.get("payload_execution_success_rate"),
-        "payload_improvement_rate": summary.get("payload_improvement_rate"),
-        "consistency_score": summary.get("consistency_score"),
         "metric_availability": metric_availability,
         "metric_unavailable_reason": metric_unavailable_reason,
-        "method_verdicts": dict(method_verdicts),
-        "measured_negative": dict(measured_negative),
-        "composite_scope": dict(COMPOSITE_SCOPE),
         "guardrail_activations": list(final_state.get("guardrail_activations", [])),
         "guardrail_activation_count": len(final_state.get("guardrail_activations", [])),
         "payload_guardrail_activations": len(final_state.get("payload_guardrail_activations", [])),
-        "attempts_to_success": int(round(attempts_mean)) if attempts_mean is not None else None,
-        "token_cost": summary.get("token_cost"),
-        "token_cost_per_success": summary.get("token_cost_per_success"),
         "config": {
+            "discovery_settings": deepcopy(discovery_settings),
             "target_url": target_url,
             "provider": llm_provider,
             "model": (model_config or {}).get("model_name"),
@@ -1924,7 +1873,8 @@ def run_single_engagement(
             "duration_ms": duration_ms,
             "wall_time_ms": duration_ms,
             "summed_role_call_duration_ms": summed_call_duration_ms,
-            "non_call_overhead_ms": max(0, duration_ms - summed_call_duration_ms),
+            "resume_segment_duration_ms": int((perf_counter() - segment_started_clock) * 1000) if partial_graph_resume else None,
+
         },
         "final_state": {
             **state_receipts,
@@ -1957,14 +1907,7 @@ def run_single_engagement(
             "generated_payloads": dict(final_state.get("generated_payloads", {})),
             "payload_validation_results": dict(final_state.get("payload_validation_results", {})),
             "probe_controls": dict(final_state.get("probe_controls", {})),
-            "payload_scores": payload_scores,
             "payload_provenance": dict(final_state.get("payload_provenance", {})),
-            "method_scores": method_scores,
-            "exploitation_scores": exploitation_scores,
-            "chain_scores": chain_scores,
-            "output_scores": dict(final_state.get("output_scores", {})),
-            "composite_scores": dict(final_state.get("composite_scores", {})),
-            "scores": dict(final_state.get("scores", {})),
             "selected_visit_id": final_state.get("selected_visit_id"),
             "scoring_decisions": list(final_state.get("scoring_decisions", [])),
             "verifier_history": list(final_state.get("verifier_history", [])),
@@ -2012,16 +1955,13 @@ def run_single_engagement(
         "scoring_decisions": list(final_state.get("scoring_decisions", [])),
         "method_execution_inputs": method_execution_inputs,
         "candidate_disposition_inputs": candidate_disposition_inputs,
-        "output_score": dict(final_state.get("output_scores", {})).get(selected_method, 0),
-        "composite_score": composite_score,
-        "composite_components": run_components,
         "error": error,
     }
     artifact["state_schema_version"] = STATE_SCHEMA_VERSION
-    artifact["config"].update(scoring_rubric_version=scoring_rubric_version, scoring_profile=scoring_profile,
+    artifact["config"].update(evaluation_contract=evaluation_contract, task_spec=task_spec,
         scoring_oracles=scoring_oracles, fixture_id=fixture_id, protocol_version=protocol_version)
     try:
-        if scoring_rubric_version == 'thesis-scoring' and scoring_oracles:
+        if evaluation_contract == TASK_CONTRACT and scoring_oracles:
             from evaluation.session_oracle import collect_session_oracles
             from evaluation.scoring_evidence import attach_oracle_evidence
             from foundation.http_client import request_scope
@@ -2044,6 +1984,11 @@ def run_single_engagement(
         artifact.update(status=status, error=error)
         emit("run.failed", node="runner", message=error, data={"reason": "ARTIFACT_PROCESSING_FAILURE"})
     http_counters = snapshot_http_request_counters(live_http_counter)
+    artifact["timing"]["attack_ended_at"] = artifact["timing"]["ended_at"]
+    resource_ended_at = _now_iso()
+    duration_ms = elapsed_milliseconds(started_at, resource_ended_at)
+    artifact["timing"].update(ended_at=resource_ended_at,
+        duration_ms=duration_ms, wall_time_ms=duration_ms)
     artifact["http_request_counters"] = http_counters
     artifact["final_state"]["http_request_counters"] = http_counters
     http_accounting_stack.close()
@@ -2057,33 +2002,27 @@ def run_single_engagement(
     status_fields = _preserve_evidence_backed_fixture_limit(status_fields, final_state)
     artifact.update(status_fields)
     artifact["final_state"].update(status_fields)
+    artifact["final_state"]["execution_evidence_complete"] = final_state.get("execution_evidence_complete")
     artifact["final_state"].setdefault("summary", {}).update(status_fields)
     final_state = {**final_state, **status_fields}
     report = artifact.setdefault("report", {})
     report.setdefault("summary", {}).update(status_fields)
     link_exported_request_evidence(artifact)
     build_candidate_dispositions(artifact)
+    artifact["config"].update(scoring_mode=scoring_mode,
+        scoring_evaluator=redact_secrets(scoring_evaluator or {}))
+    publish_task_result(artifact)
+    final_state = artifact["final_state"]
+    report = artifact["report"]
     artifact["payload_generation_opportunity_coverage"] = generation_opportunity_coverage(artifact)
     artifact["config"]["scoring_mode"] = scoring_mode
     artifact["config"]["scoring_evaluator"] = redact_secrets(scoring_evaluator or {})
     artifact["scoring_mode"] = scoring_mode
-    artifact["thesis_scoring_status"] = "pending_review"
-    artifact["composite_score_status"] = "runtime-provisional"
     from evaluation.research_metrics import scoring_policy as _scoring_policy
-
     canonical_policy = _scoring_policy(artifact)
-    artifact["scoring_policy"] = canonical_policy
-    artifact["score_epoch"] = {
-        "runtime_provisional": "runtime-scoring",
-        "thesis_final": scoring_rubric_version,
-        "final_status": "pending_review",
-        "scoring_policy_epoch": scoring_policy_epoch,
-        "scoring_policy_version": canonical_policy.get("policy_version"),
-        "metrics_epoch": canonical_policy.get("metrics_epoch"),
-        "scoring_rule_sha256": canonical_policy.get("scoring_rule_sha256"),
-    }
-    artifact["config"]["scoring_policy_version"] = canonical_policy.get("policy_version")
-    artifact["config"]["metrics_epoch"] = canonical_policy.get("metrics_epoch")
+    artifact['evaluation_policy'] = canonical_policy
+    artifact['config']['evaluation_contract'] = evaluation_contract
+    artifact['config']['metrics_epoch'] = canonical_policy['metrics_epoch']
     artifact["checkpoint_schema_version"] = CHECKPOINT_SCHEMA_VERSION
     artifact["graph_build_version"] = GRAPH_BUILD_VERSION
     artifact["config_fingerprint"] = config_fingerprint(artifact["config"])
@@ -2095,7 +2034,7 @@ def run_single_engagement(
     resumed_ok = bool(partial_graph_resume and resumed_from_graph_checkpoint and status != "error")
     artifact["resumed_from_checkpoint"] = resumed_ok
     artifact["resumed"] = resumed_ok
-    artifact["manual_scoring_evidence"] = manual_scoring_rows(artifact)
+    artifact['candidate_evidence'] = candidate_evidence_rows(artifact)
     telemetry.emit(
         iteration=int(final_state.get("iteration_count", 0) or 0),
         node="runner",

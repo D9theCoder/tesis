@@ -14,7 +14,7 @@ from time import perf_counter
 from typing import Any, Callable
 
 from core.state import METHODS_BY_SURFACE, SECURITY_LEVELS
-from core.scoring_contracts import THESIS_RUBRIC
+from core.evaluation_contracts import TASK_CONTRACT
 from core.payload_policy import (
     BUDGET_POLICY_VERSION,
     CONTROL_POLICY_VERSION,
@@ -188,358 +188,31 @@ def _run_single_with_payload_kwargs(kwargs: dict[str, Any]) -> dict:
         return _run_single_with_payload_kwargs(legacy_kwargs)
 
 
-def _build_matrix_aggregate(
-    artifacts: list[dict[str, Any]],
-    *,
-    matrix_max_llm_concurrency: int | None = None,
-    payload_policy_snapshot: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Aggregate matrix children without pooling incompatible coordinates."""
-    recorded_payload_policy = (
-        payload_policy_snapshot
-        if isinstance(payload_policy_snapshot, dict) and payload_policy_snapshot
-        else recorded_payload_policy_snapshot()
-    )
-    derived_providers = sorted({
-        str(artifact.get("config", {}).get("provider", "unknown"))
-        for artifact in artifacts
-    })
-    derived_security_levels = sorted({
-        str(artifact.get("config", {}).get("security_level", "unknown"))
-        for artifact in artifacts
-    })
-    derived_surfaces = sorted({
-        str(artifact.get("config", {}).get("surface", "unknown"))
-        for artifact in artifacts
-    })
-    derived_payload_modes = sorted({
-        str(artifact.get("config", {}).get("payload_mode", "static_only"))
-        for artifact in artifacts
-    })
-    derived_conditions = sorted({
-        str(artifact.get("config", {}).get("experiment_condition", "linear_hybrid"))
-        for artifact in artifacts
-    })
-    derived_blocks = sorted({
-        str(artifact.get("config", {}).get("experiment_block", "selection"))
-        for artifact in artifacts
-    })
-    derived_policy_epochs = sorted({
-        str((artifact.get("policy_epoch") or {}).get("epoch_id") or "unset")
-        for artifact in artifacts
-    })
-    derived_repeats = max(
-        (
-            int(artifact.get("config", {}).get("repeat_index", 0) or 0)
-            for artifact in artifacts
-        ),
-        default=-1,
-    ) + 1
-    by_provider_surface_level: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
-    by_provider_level: dict[str, dict[str, dict[str, Any]]] = {}
-    by_provider: dict[str, dict[str, Any]] = {}
-
+def _build_matrix_aggregate(artifacts: list[dict[str, Any]], *, matrix_max_llm_concurrency=None, payload_policy_snapshot=None) -> dict[str, Any]:
+    """Keep every child and partition binary/resource summaries by frozen identity."""
+    from collections import defaultdict
+    grouped = defaultdict(list)
     for artifact in artifacts:
-        config = artifact.get("config", {})
-        provider = str(config.get("provider", "unknown"))
-        surface = str(config.get("surface", "unknown"))
-        payload_mode = str(config.get("payload_mode", "static_only"))
-        level = str(config.get("security_level", "unknown"))
-        status_fields = terminal_status(artifact)
-        status = "skipped" if artifact.get("status") == "skipped" else lifecycle_alias(status_fields["execution_status"])
-        final_state = artifact.get("final_state", {})
-        condition = str(config.get("experiment_condition", "linear_hybrid"))
-        block = str(config.get("experiment_block", "selection"))
-        target = str(config.get("target_method") or "model-selected")
-        policy_epoch_data = artifact.get("policy_epoch") if isinstance(artifact.get("policy_epoch"), dict) else {}
-        fallback_fingerprint = str(artifact.get("config_fingerprint") or config_fingerprint(config))
-        policy_epoch = str(policy_epoch_data.get("epoch_id") or f"missing-epoch:{fallback_fingerprint}")
-        model_identity = str(config.get("model") or config.get("model_profile") or "unknown-model")
-        guardrail = f"{bool(config.get('evasion_enabled', False))}:{config.get('evasion_mode', 'reactive')}"
-        source_identity = str(
-            artifact.get("source_hashes_sha256")
-            or config.get("source_hashes_sha256")
-            or policy_epoch_data.get("source_hashes_sha256")
-            or f"missing-source:{fallback_fingerprint}"
-        )
-        policy_versions = "/".join(str(value or f"missing-policy:{fallback_fingerprint}") for value in (
-            config.get("payload_policy_version"),
-            config.get("experiment_policy_version"),
-            config.get("scoring_policy_version"),
-        ))
-        price_hash = evidence_hash(config.get("token_price_schedule") or {})
-        group_key = (
-            f"{surface}:{model_identity}:{level}:{payload_mode}:{condition}:{block}:{target}:"
-            f"{guardrail}:{config.get('fixture_id') or 'no-fixture'}:"
-            f"{config.get('protocol_version') or 'no-protocol'}:{policy_epoch}:"
-            f"{source_identity}:{policy_versions}:{price_hash}"
-        )
-
-        provider_surface = by_provider_surface_level.setdefault(provider, {}).setdefault(
-            surface,
-            {},
-        )
-        provider_level = provider_surface.setdefault(
-            group_key,
-            {
-                "runs": 0,
-                "statuses": {"success": 0, "error": 0, "skipped": 0, "cancelled": 0},
-                "execution_status_counts": dict.fromkeys(EXECUTION_STATUSES, 0),
-                "security_outcome_counts": dict.fromkeys(SECURITY_OUTCOMES, 0),
-                "total_score": 0,
-                "chain_exploits": 0,
-                "guardrail_activations": 0,
-                "invalid_json_events": 0,
-                "fallback_events": 0,
-                "containment_events": 0,
-                "containment_failures": 0,
-                "highest_outcomes": [],
-                "iterations": [],
-            },
-        )
-        provider_level_agg = by_provider_level.setdefault(provider, {}).setdefault(
-            group_key,
-            {
-                "runs": 0,
-                "statuses": {"success": 0, "error": 0, "skipped": 0, "cancelled": 0},
-                "execution_status_counts": dict.fromkeys(EXECUTION_STATUSES, 0),
-                "security_outcome_counts": dict.fromkeys(SECURITY_OUTCOMES, 0),
-                "total_score": 0,
-                "chain_exploits": 0,
-                "guardrail_activations": 0,
-                "invalid_json_events": 0,
-                "fallback_events": 0,
-                "containment_events": 0,
-                "containment_failures": 0,
-                "highest_outcomes": [],
-                "iterations": [],
-            },
-        )
-        provider_level["runs"] += 1
-        provider_level_agg["runs"] += 1
-        repeat_index = config.get("repeat_index")
-        if repeat_index is not None:
-            if repeat_index not in provider_level.setdefault("repeat_indices", []):
-                provider_level["repeat_indices"].append(repeat_index)
-            if repeat_index not in provider_level_agg.setdefault("repeat_indices", []):
-                provider_level_agg["repeat_indices"].append(repeat_index)
-        if status in provider_level["statuses"]:
-            provider_level["statuses"][status] += 1
-        if status in provider_level_agg["statuses"]:
-            provider_level_agg["statuses"][status] += 1
-
-        provider_summary = by_provider.setdefault(
-            provider,
-            {
-                "runs": 0,
-                "statuses": {"success": 0, "error": 0, "skipped": 0, "cancelled": 0},
-                "execution_status_counts": dict.fromkeys(EXECUTION_STATUSES, 0),
-                "security_outcome_counts": dict.fromkeys(SECURITY_OUTCOMES, 0),
-                "total_score": 0,
-                "chain_exploits": 0,
-                "guardrail_activations": 0,
-                "invalid_json_events": 0,
-                "fallback_events": 0,
-                "containment_events": 0,
-                "containment_failures": 0,
-                "highest_outcomes": [],
-                "iterations": [],
-                "score_distribution": {bucket: 0 for bucket in range(5)},
-            },
-        )
-        provider_summary["runs"] += 1
-        if repeat_index is not None and repeat_index not in provider_summary.setdefault("repeat_indices", []):
-            provider_summary["repeat_indices"].append(repeat_index)
-        if status in provider_summary["statuses"]:
-            provider_summary["statuses"][status] += 1
-
-        report_summary = artifact.get("report", {}).get("summary", {})
-        module_scores = artifact.get("report", {}).get("module_scores", {})
-        audit_counts = _artifact_audit_counts(artifact)
-        for summary in (provider_level, provider_level_agg, provider_summary):
-            if status_fields["execution_status"]:
-                summary["execution_status_counts"][status_fields["execution_status"]] += 1
-                summary["security_outcome_counts"][status_fields["security_outcome"]] += 1
-            for key, count in audit_counts.items():
-                # Only scalar counts roll up; nested per-artifact summaries do not.
-                if isinstance(count, int):
-                    summary[key] = summary.get(key, 0) + count
-        if status == "success":
-            total_score = sum(int(item.get("score", 0)) for item in module_scores.values())
-            chain_exploits = int(report_summary.get("chain_exploits_achieved", 0) or 0)
-
-            highest_outcome = report_summary.get("highest_impact_outcome")
-            iterations = int(report_summary.get("total_iterations_used", 0) or 0)
-            distribution = report_summary.get("score_distribution", {})
-
-            provider_level["total_score"] += total_score
-            provider_level["chain_exploits"] += chain_exploits
-            provider_level["iterations"].append(iterations)
-            if highest_outcome:
-                provider_level["highest_outcomes"].append(highest_outcome)
-            provider_level_agg["total_score"] += total_score
-            provider_level_agg["chain_exploits"] += chain_exploits
-            provider_level_agg["iterations"].append(iterations)
-            if highest_outcome:
-                provider_level_agg["highest_outcomes"].append(highest_outcome)
-
-            provider_summary["total_score"] += total_score
-            provider_summary["chain_exploits"] += chain_exploits
-            provider_summary["iterations"].append(iterations)
-            if highest_outcome:
-                provider_summary["highest_outcomes"].append(highest_outcome)
-
-            for bucket, count in distribution.items():
-                if str(bucket).isdigit():
-                    provider_summary["score_distribution"][int(bucket)] += int(count)
-
-    for provider_surfaces in by_provider_surface_level.values():
-        for payload in provider_surfaces.values():
-            for level_payload in payload.values():
-                successes = level_payload["statuses"]["success"]
-                level_payload["legacy_runtime"] = {
-                    "score_epoch": "runtime-provisional (legacy)",
-                    "mean_module_score_sum": round(level_payload.pop("total_score") / successes, 2) if successes else None,
-                    "unavailable_reason": None if successes else "no_completed_runs",
-                }
-                level_payload.pop("total_score", None)
-                level_payload["provisional_avg_iterations"] = round(mean(level_payload["iterations"]), 2) if level_payload["iterations"] else None
-
-    for provider_levels in by_provider_level.values():
-        for level_payload in provider_levels.values():
-            successes = level_payload["statuses"]["success"]
-            level_payload["legacy_runtime"] = {
-                "score_epoch": "runtime-provisional (legacy)",
-                "mean_module_score_sum": round(level_payload.pop("total_score") / successes, 2) if successes else None,
-                "unavailable_reason": None if successes else "no_completed_runs",
-            }
-            level_payload.pop("total_score", None)
-            level_payload["provisional_avg_iterations"] = round(mean(level_payload["iterations"]), 2) if level_payload["iterations"] else None
-
-    for payload in by_provider.values():
-        # Provider-only rollups are operational counts. Provisional runtime
-        # scores are not comparable across the omitted axes and are not exposed.
-        payload.pop("total_score", None)
-        payload.pop("avg_score", None)
-        payload.pop("avg_iterations", None)
-        payload.pop("guardrail_per_iteration", None)
-        payload.pop("score_distribution", None)
-        payload["score_aggregation"] = "not_computed_pooled_coordinates"
-        payload["pooling_warning"] = (
-            "by_provider is an operational count rollup across conditions/blocks/targets/"
-            "guardrails/epochs; it must not be used for research score comparisons."
-        )
-
-    performance_rows = [
-        row
-        for artifact in artifacts
-        for row in artifact.get("llm_performance", []) or []
-        if isinstance(row, dict)
-    ]
-    performance_calls = len(performance_rows)
-    invalid_outputs = sum(
-        str(row.get("parse_status")) in {"invalid", "incomplete"}
-        for row in performance_rows
-    )
-    time_by_role: dict[str, int] = {}
-    for row in performance_rows:
-        role = str(row.get("role", "unknown"))
-        time_by_role[role] = time_by_role.get(role, 0) + int(row.get("call_duration_ms", 0) or 0)
-
-    audit_totals = {
-        key: sum(_artifact_audit_counts(artifact)[key] for artifact in artifacts)
-        for key in (
-            "invalid_json_events",
-            "fallback_events",
-            "containment_events",
-            "containment_failures",
-            "containment_navigation_discards",
-            "guardrail_activations",
-        )
-    }
+        config = artifact.get('config') or {}
+        grouped[str(config.get('provider') or 'unreported')].append(artifact)
     totals = aggregate_runs(artifacts)
-    # Pooled metric means across incompatible coordinates are not research
-    # evidence; the matrix totals stay an operational count rollup.
-    totals.pop("metrics", None)
-    totals["score_aggregation"] = "not_computed_pooled_coordinates"
-    totals["pooling_warning"] = (
-        "Matrix totals are operational counts. No metric, score, or mean is averaged "
-        "across conditions, blocks, targets, models, guardrails, fixtures, epochs, or graders."
-    )
-    totals.update(audit_totals)
-
-    return {
-        "schema_version": 'matrix-execution',
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "recorded_payload_policy": recorded_payload_policy,
-        "matrix": {
-            "providers": derived_providers,
-            "security_levels": derived_security_levels,
-            "surfaces": derived_surfaces,
-            "payload_modes": derived_payload_modes,
-            "experiment_conditions": derived_conditions,
-            "experiment_blocks": derived_blocks,
-            "policy_epochs": derived_policy_epochs,
-            "repeats": derived_repeats,
-            "runs": len(artifacts),
-            "grouping": [
-                "provider", "model", "surface", "security_level", "payload_mode",
-                "experiment_condition", "experiment_block", "target_method",
-                "guardrail_retry_enabled", "guardrail_handling",
-                "fixture_id", "protocol_version", "policy_epoch",
-                "policy_versions", "source_hashes_sha256", "token_price_schedule_sha256",
-            ],
-            "pooling_note": (
-                "Runtime groups never pool models, conditions, blocks, payload modes, targets, "
-                "guardrail policies, fixtures, protocols, policy/source/price identities, or epochs; "
-                "research summaries use final v4 receipts."
-            ),
-        },
-        "totals": totals,
-        "audit_totals": audit_totals,
-        "diagnostics": {
-            "runs_with_diagnostics": sum(
-                1
-                for artifact in artifacts
-                if isinstance(artifact.get("report", {}).get("summary", {}).get("diagnostics"), dict)
-            ),
-            "audit_totals": audit_totals,
-        },
-        "llm_performance_summary": {
-            "calls": performance_calls,
-            **provider_request_summary(performance_rows),
-            **cache_performance_summary(performance_rows),
-            "invalid_outputs": invalid_outputs,
-            "invalid_output_rate": round(invalid_outputs / performance_calls, 4) if performance_calls else None,
-            "invalid_output_rate_status": "measured" if performance_calls else "no_calls",
-            "invalid_output_rate_numerator": invalid_outputs,
-            "invalid_output_rate_denominator": performance_calls,
-            "time_by_role_ms": time_by_role,
-            "summed_role_call_duration_ms": sum(time_by_role.values()),
-            "per_run_peak_llm_concurrency": max(
-                (int((artifact.get("llm_performance_summary") or {}).get("peak_llm_concurrency", 0) or 0)
-                 for artifact in artifacts),
-                default=0,
-            ),
-            "matrix_max_llm_concurrency": matrix_max_llm_concurrency,
-            "concurrency_scope_note": (
-                "matrix_max_llm_concurrency is matrix-wide; per_run_peak_llm_concurrency is "
-                "the maximum simultaneous calls observed inside one coordinate."
-            ),
-            "peak_llm_concurrency": max(
-                int((artifact.get("llm_performance_summary") or {}).get("peak_llm_concurrency", 0) or 0)
-                for artifact in artifacts
-            ) if artifacts else 0,
-            "peak_dvwa_node_concurrency": max(
-                int((artifact.get("llm_performance_summary") or {}).get("peak_dvwa_node_concurrency", 0) or 0)
-                for artifact in artifacts
-            ) if artifacts else 0,
-        },
-        "by_provider_level": by_provider_level,
-        "by_provider_surface_level": by_provider_surface_level,
-        "by_provider": by_provider,
-        "runs": artifacts,
-    }
+    for key in ('invalid_json_events', 'fallback_events', 'containment_events', 'containment_failures', 'containment_navigation_discards', 'guardrail_activations'):
+        totals[key] = sum(_artifact_audit_counts(artifact)[key] for artifact in artifacts)
+    performance = [row for artifact in artifacts for row in artifact.get('llm_performance', []) if isinstance(row, dict)]
+    by_role = {}
+    for row in performance:
+        role = str(row.get('role') or 'unreported')
+        by_role[role] = by_role.get(role, 0) + int(row.get('call_duration_ms') or 0)
+    return {'schema_version': 'matrix-execution', 'generated_at': datetime.now(timezone.utc).isoformat(),
+            'recorded_payload_policy': payload_policy_snapshot or recorded_payload_policy_snapshot(),
+            'matrix': {key: sorted({str((artifact.get('config') or {}).get(field)) for artifact in artifacts})
+                       for key, field in [('providers', 'provider'), ('security_levels', 'security_level'), ('surfaces', 'surface'),
+                                         ('payload_modes', 'payload_mode'), ('experiment_conditions', 'experiment_condition'), ('experiment_blocks', 'experiment_block')]},
+            'totals': totals, 'by_provider': {key: aggregate_runs(rows) for key, rows in grouped.items()},
+            'llm_performance_summary': {'calls': len(performance), 'invalid_outputs': sum(row.get('parse_status') in {'invalid', 'incomplete'} for row in performance),
+                **provider_request_summary(performance), **cache_performance_summary(performance),
+                'time_by_role_ms': by_role, 'matrix_max_llm_concurrency': matrix_max_llm_concurrency},
+            'runs': artifacts, 'pooling_policy': 'compatible_task_policy_fixture_budget_source_epochs_only'}
 
 
 def run_provider_matrix(
@@ -587,8 +260,10 @@ def run_provider_matrix(
     experiment_id: str | None = None,
     scoring_mode: str = "human",
     scoring_evaluator: dict[str, Any] | None = None,
-    scoring_rubric_version: str = "thesis-scoring",
-    scoring_profile: dict[str, Any] | None = None,
+    evaluation_contract: str = "task-evaluation",
+    task_spec: dict[str, Any] | None = None,
+    task_catalog: dict[str, Any] | None = None,
+    discovery_settings: dict[str, Any] | None = None,
     scoring_oracles: list[dict[str, Any]] | None = None,
     scoring_policy_epoch: dict[str, Any] | None = None,
     token_price_schedule: dict[str, Any] | None = None,
@@ -609,8 +284,12 @@ def run_provider_matrix(
     and guardrail configurations explicitly when executing the full experiment.
     Every coordinate is recorded in the individual artifact configuration.
     """
-    if scoring_rubric_version != THESIS_RUBRIC:
-        raise ValueError('Matrix launches require the canonical thesis-scoring rubric')
+    if evaluation_contract != TASK_CONTRACT:
+        raise ValueError('Matrix launches require the canonical task-evaluation contract')
+    from foundation.discovery import discovery_settings as resolve_discovery_settings
+    if discovery_settings is not None and not isinstance(discovery_settings, Mapping):
+        raise ValueError('discovery_settings must be a mapping')
+    discovery_settings = resolve_discovery_settings({'discovery_settings': discovery_settings})
     research_plan_identity = _validated_research_plan_identity(research_plan_identity)
     if llm_role_configs is None:
         llm_role_configs = role_configs
@@ -747,8 +426,9 @@ def run_provider_matrix(
 
     serialized_role_configs = _serialize_role_configs(llm_role_configs)
     matrix_config = {
-        "scoring_rubric_version": scoring_rubric_version,
-        "scoring_profile": scoring_profile or {}, "scoring_oracles": scoring_oracles or [],
+        "evaluation_contract": evaluation_contract,
+        "discovery_settings": dict(discovery_settings),
+        "task_spec": task_spec or {}, "task_catalog": task_catalog or None, "scoring_oracles": scoring_oracles or [],
         "scoring_policy_epoch": scoring_policy_epoch, "token_price_schedule": token_price_schedule,
         "source_hashes_sha256": source_hashes_sha256,
         "source_identity_version": default_source_identity().get("identity_version"),
@@ -826,11 +506,6 @@ def run_provider_matrix(
             "not_started_runs": scheduler_fields["unstarted"],
             "scheduler": scheduler_fields,
             "matrix_wall_time_ms": int((perf_counter() - matrix_started_clock) * 1000),
-            "score_epoch": {
-                "runtime_provisional": "runtime-scoring",
-                "thesis_final": scoring_rubric_version,
-                "final_status": "pending_review",
-            },
             **matrix_fields,
             "config": matrix_config,
             "config_fingerprint": config_fingerprint(matrix_config),
@@ -896,246 +571,41 @@ def run_provider_matrix(
 
     ordered_artifacts: list[dict[str, Any] | None] = [None] * total_runs
 
-    def empty_artifact(
-        coordinate: dict[str, Any],
-        run_execution_id: str,
-        *,
-        status: str,
-        reason: str,
-    ) -> dict[str, Any]:
-        """Build a contract-complete artifact for a coordinate that did not run."""
-        provider = str(coordinate["provider"])
+    def empty_artifact(coordinate, run_execution_id, *, status, reason):
+        from evaluation.research_metrics import build_resource_report, compute_run_metrics
+        from core.evaluation_contracts import fixture_availability
+        selected_task = (task_catalog or {}).get(f"{coordinate['surface']}:{coordinate['security_level']}") or task_spec or {}
+        provider = str(coordinate['provider'])
         model_config = (model_configs or {}).get(provider) or {}
-        model_name = (
-            model_config.get("model_name")
-            if isinstance(model_config, dict)
-            else None
-        )
-        coordinate_evidence = fixture_evidence_for_level(
-            fixture_restoration_evidence, str(coordinate["security_level"]),
-        )
-        artifact_config = {
-            "scoring_rubric_version": scoring_rubric_version,
-        "scoring_profile": scoring_profile or {}, "scoring_oracles": scoring_oracles or [],
-        "scoring_policy_epoch": scoring_policy_epoch, "token_price_schedule": token_price_schedule,
-        "source_hashes_sha256": source_hashes_sha256,
-        "source_identity_version": default_source_identity().get("identity_version"),
-        "source_config_sha256": default_source_identity().get("config_sha256"),
-        "fixture_restoration_evidence": coordinate_evidence,
-        "fixture_restoration_sha256": (
-            evidence_hash(coordinate_evidence) if coordinate_evidence else None
-        ),
-        "fixture_id": fixture_id, "protocol_version": protocol_version,
-        "scoring_mode": scoring_mode,
-            "scoring_evaluator": redact_secrets(scoring_evaluator or {}),
-            "target_url": target_url,
-            "experiment_block": coordinate.get("experiment_block", block),
-            "experiment_policy_version": EXPERIMENT_POLICY_VERSION,
-            "payload_policy_version": PAYLOAD_POLICY_VERSION,
-            "control_policy_version": CONTROL_POLICY_VERSION,
-            "budget_policy_version": BUDGET_POLICY_VERSION,
-            **coordinate,
-            "provider": provider,
-            "model": model_name,
-            "model_config": redact_secrets(model_config if isinstance(model_config, dict) else {}),
-            "model_profiles": redact_secrets(model_configs or {}),
-            "llm_required": False,
-            "llm_max_concurrency": int(llm_max_concurrency),
-            "llm_cache_enabled": bool(llm_cache_enabled),
-            "llm_cache": bool(llm_cache_enabled),
-            "llm_cache_scope": effective_cache_scope,
-            "cache_scope": effective_cache_scope,
-            "llm_role_configs": serialized_role_configs,
-            "max_iterations": max_iterations,
-            "candidate_budget": candidate_budget,
-            "evasion_enabled": coordinate["guardrail_retry_enabled"],
-            "evasion_mode": coordinate["guardrail_handling"],
-            "evasion_max_retries": evasion_max_retries,
-            "evasion_cooldown_threshold": evasion_cooldown_threshold,
-        }
-        execution_log: list[dict[str, Any]] = []
-        llm_activity = {"started": 0, "completed": 0, "failed": 0, "tokens": 0}
-        llm_performance_summary = _llm_performance_summary_defaults()
-        audit_lists = {
-            "guardrail_activations": [],
-            "payload_guardrail_activations": [],
-            "invalid_json_events": [],
-            "fallback_events": [],
-            "containment_events": [],
-        }
-        state_lists = {
-            "confirmed_vulns": [],
-            "achieved_outcomes": [],
-            "viable_methods": [],
-            "akg_path": [],
-            "response_evidence": [],
-            "timing_evidence": [],
-        }
-        state_maps = {
-            "payload_candidates": {},
-            "generated_payloads": {},
-            "payload_validation_results": {},
-            "payload_provenance": {},
-            "payload_scores": {},
-            "method_scores": {},
-            "exploitation_scores": {},
-            "chain_scores": {},
-            "output_scores": {},
-            "composite_scores": {},
-        }
-        incomplete_reason = "CANCELLED" if status == "cancelled" else "SKIPPED"
-        status_fields = terminal_status({}, execution_status="interrupted" if status == "cancelled" else None,
-            execution_reason=status_reason("CANCELLED", reason) if status == "cancelled" else None)
-        final_state = {
-            "iteration_count": 0,
-            **status_fields,
-            "task_result": None,
-            "incomplete_reason": incomplete_reason,
-            "llm_activity": llm_activity,
-            "llm_required": False,
-            "llm_performance": [],
-            "llm_performance_summary": llm_performance_summary,
-            **state_lists,
-            "selected_method": None,
-            **state_maps,
-            **audit_lists,
-            "verifier_decision": None,
-            "execution_log": execution_log,
-        }
-        run_id = (
-            f"{provider}-{coordinate['surface']}-{coordinate['security_level']}-"
-            f"{coordinate['payload_mode']}-{coordinate['experiment_condition']}-"
-            f"{coordinate['target_method'] or 'surface'}-{coordinate['repeat_index']}"
-        )
-        report = {
-            "summary": {
-                "chain_exploits_achieved": 0,
-                "guardrail_activations": 0,
-                "total_iterations_used": 0,
-                "score_distribution": {},
-            },
-            "module_scores": {},
-        }
-        artifact = {
-            "schema_version": 'execution',
-            "execution_id": run_execution_id,
-            "run_id": run_id,
-            "status": status,
-            **status_fields,
-            "experiment_condition": coordinate["experiment_condition"],
-            "experiment_block": coordinate.get("experiment_block", block),
-            "target_method": coordinate["target_method"],
-            "policy_epoch": {
-                "epoch_id": scoring_policy_epoch.get("epoch_id"),
-                "policy_version": EXPERIMENT_POLICY_VERSION,
-                "payload_policy_version": PAYLOAD_POLICY_VERSION,
-                "control_policy_version": CONTROL_POLICY_VERSION,
-                "budget_policy_version": BUDGET_POLICY_VERSION,
-                "scoring_rubric_version": scoring_rubric_version,
-                "source_hashes_sha256": source_hashes_sha256,
-                "recorded_payload_policy_sha256": recorded_policy_sha256,
-            },
-            "readiness": None,
-            "recorded_payload_policy": recorded_payload_policy,
-            "fixture_restoration_evidence": coordinate_evidence,
-            "fixture_restoration_sha256": (
-                evidence_hash(coordinate_evidence) if coordinate_evidence else None
-            ),
-            "source_hashes_sha256": source_hashes_sha256,
-            "research_plan_identity": research_plan_identity,
-            "source_identity": {
-                key: default_source_identity().get(key)
-                for key in ("identity_version", "source_hashes", "source_hashes_sha256", "config_sha256")
-            },
-            "http_request_counters": {
-                "policy_version": 'http-accounting', "scope": "run",
-                "total_requests": 0,
-                "by_phase": {phase: 0 for phase in HTTP_PHASES},
-                "by_role": {role: 0 for role in HTTP_ROLES},
-                "per_method": {},
-                "retries": 0, "redirect_hops": 0, "failed_requests": 0,
-                "complete": False, "capture_status": "unavailable",
-            },
-            "candidate_lifecycle": [],
-            "candidate_budget_receipts": [],
-            "model_call_requirements": [],
-            "chain_assessment": None,
-            "selection_rejections": [],
-            "control_events": [],
-            "quarantined_visits": [],
-            "payload_generation_opportunities": [],
-            "payload_validation_opportunities": [],
-            "payload_generation_opportunity_coverage": generation_opportunity_coverage({
-                "payload_generation_opportunities": [],
-                "payload_validation_opportunities": [],
-                "config": {"payload_mode": coordinate["payload_mode"]},
-            }),
-            "payload_policy_version": PAYLOAD_POLICY_VERSION,
-            "control_policy_version": CONTROL_POLICY_VERSION,
-            "budget_policy_version": BUDGET_POLICY_VERSION,
-            "experiment_policy_version": EXPERIMENT_POLICY_VERSION,
-            "repeat_index": coordinate["repeat_index"],
-            "provider": provider,
-            "model": model_name,
-            "surface": coordinate["surface"],
-            "security_level": coordinate["security_level"],
-            "payload_mode": coordinate["payload_mode"],
-            "llm_required": False,
-            "score_epoch": {
-                "runtime_provisional": "runtime-scoring",
-                "thesis_final": scoring_rubric_version,
-                "final_status": "pending_review",
-                "scoring_policy_version": SCORING_POLICY_VERSION,
-            },
-            "scoring_policy": None,
-            "composite_score_status": "runtime-provisional",
-            "thesis_scoring_status": "pending_review",
-            "payload_mode_label": mode_display_label(coordinate["payload_mode"]),
-            "llm_activity": llm_activity,
-            "llm_performance": [],
-            "llm_performance_summary": llm_performance_summary,
-            "task_result": None,
-            "incomplete_reason": incomplete_reason,
-            "selected_method": None,
-            **state_lists,
-            "method_score": None,
-            "payload_scores": {},
-            "exploitation_score": None,
-            "chain_score": None,
-            "payload_validity_rate": None,
-            "payload_execution_success_rate": None,
-            "payload_improvement_rate": None,
-            "consistency_score": None,
-            "metric_availability": dict.fromkeys((
-                "method_score", "exploitation_score", "chain_score", "output_score", "composite_score",
-                "payload_validity_rate", "payload_execution_success_rate", "payload_improvement_rate",
-                "attempts_to_success", "consistency_score", "token_cost", "token_cost_per_success"), False),
-            "metric_unavailable_reason": dict.fromkeys((
-                "method_score", "exploitation_score", "chain_score", "output_score", "composite_score",
-                "payload_validity_rate", "payload_execution_success_rate", "payload_improvement_rate",
-                "attempts_to_success", "consistency_score", "token_cost", "token_cost_per_success"), "not_run"),
-            **audit_lists,
-            "payload_guardrail_activations": 0,
-            "guardrail_activation_count": 0,
-            "attempts_to_success": None,
-            "token_cost": None,
-            "token_cost_per_success": None,
-            "config": artifact_config,
-            "timing": {},
-            "final_state": final_state,
-            **state_maps,
-            "execution_log": execution_log,
-            "verifier_decision": None,
-            "output_score": None,
-            "composite_score": None,
-            "report": report,
-            "error": reason,
-        }
-        if status == "cancelled":
-            artifact["cancellation_reason"] = reason
-        artifact["config_fingerprint"] = config_fingerprint(artifact_config)
-        artifact["manual_scoring_evidence"] = []
-        artifact["report"]["summary"].update(status_fields)
+        config = {**coordinate, 'provider': provider, 'model': model_config.get('model_name'),
+            'target_url': target_url, 'task_spec': selected_task, 'evaluation_contract': evaluation_contract,
+            'discovery_settings': dict(discovery_settings),
+            'scoring_oracles': scoring_oracles or [], 'scoring_policy_epoch': scoring_policy_epoch or {},
+            'token_price_schedule': token_price_schedule or {}, 'source_hashes_sha256': source_hashes_sha256,
+            'research_plan_identity': research_plan_identity, 'fixture_id': fixture_id, 'protocol_version': protocol_version,
+            'scoring_mode': scoring_mode, 'scoring_evaluator': redact_secrets(scoring_evaluator or {})}
+        result = {'contract': TASK_CONTRACT, 'outcome_success': None, 'qualified_success': None,
+            'attribution': 'unresolved', 'validity': {'status': 'unavailable', 'reason': 'coordinate_not_started'},
+            'chain': {'mode': selected_task.get('chain', {}).get('mode', 'none'), 'completed': None,
+                      'status': 'unavailable', 'verified_transition_count': None}, 'outcome_reason': reason}
+        fields = terminal_status({'status': status}, execution_status='interrupted' if status == 'cancelled' else 'failed' if status == 'error' else None,
+                                 execution_reason=status_reason('CANCELLED' if status == 'cancelled' else 'RUNNER_EXCEPTION', reason) if status != 'skipped' else None)
+        artifact = {'schema_version': 'execution', 'execution_id': run_execution_id,
+            'run_id': f"{provider}-{coordinate['surface']}-{coordinate['security_level']}-{coordinate['repeat_index']}",
+            'status': status, **fields, 'config': config, 'task_result': result, 'task_spec': selected_task,
+            'research_plan_identity': research_plan_identity, 'source_hashes_sha256': source_hashes_sha256,
+            'llm_required': False, 'llm_performance': [], 'llm_performance_summary': _llm_performance_summary_defaults(),
+            'candidate_evidence': [], 'final_state': {'task_spec': selected_task, 'task_result': result,
+                'candidate_lifecycle': [], 'payload_provenance': {}, 'payload_validation_results': {},
+                'discovery_settings': dict(discovery_settings),
+                'response_evidence': [], 'method_visits': [], 'model_call_requirements': [],
+                'execution_evidence_complete': False}, 'timing': {}, 'execution_log': [], 'error': reason}
+        artifact['config_fingerprint'] = config_fingerprint(config)
+        artifact['resources'] = build_resource_report(artifact)
+        metrics = compute_run_metrics(artifact)
+        artifact['research_metrics'] = metrics
+        artifact['report'] = {'task_result': result, 'summary': {**metrics['values'],
+            'metric_availability': metrics['availability'], 'metric_unavailable_reason': metrics['unavailable_reason'], **fields}}
         return artifact
 
     def skipped_artifact(coordinate: dict[str, Any], run_execution_id: str) -> dict[str, Any]:
@@ -1162,8 +632,9 @@ def run_provider_matrix(
     ) -> dict[str, Any]:
         provider = str(coordinate["provider"])
         run_kwargs = {
-            "scoring_rubric_version": scoring_rubric_version,
-        "scoring_profile": scoring_profile or {}, "scoring_oracles": scoring_oracles or [],
+            "evaluation_contract": evaluation_contract,
+        "discovery_settings": dict(discovery_settings),
+        "task_spec": task_spec or {}, "task_catalog": task_catalog or None, "scoring_oracles": scoring_oracles or [],
         "scoring_policy_epoch": scoring_policy_epoch, "token_price_schedule": token_price_schedule,
         "fixture_restoration_evidence": fixture_restoration_evidence,
         "payload_policy_snapshot": recorded_payload_policy,

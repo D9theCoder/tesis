@@ -3,6 +3,7 @@
 API only: no new experiment runner or CLI flag. Replay evidence stays diagnostic.
 """
 from copy import deepcopy
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -19,13 +20,15 @@ from core.payload_policy import (
 )
 from core.scorer import scorer
 from core.state import ExploitationState, _merge_validation_maps, new_default_state
-from evaluation.manual_scoring_sheet import manual_scoring_rows
-from evaluation.reporter import link_exported_request_evidence, write_json_report
+from evaluation.scoring_evidence import candidate_evidence_rows
+from evaluation.reporter import link_exported_request_evidence, write_json_report, publish_task_result
 from evaluation.scoring_evidence import evidence_hash
 from foundation.payload_library import PayloadLibrary
 from foundation.payload_validator import validate_payload_candidates, validate_probe_controls
 from llm.runtime import LLMRuntime
 from core.graph_builder import _serialized_http_handler
+from foundation.discovery import (DiscoverySessionStore, discovery_session_scope, discovery_node,
+    discovery_context_id, request_discovery_action, method_probe_reuse)
 from tesis.runtime_events import redact_secrets
 
 
@@ -250,6 +253,29 @@ def _apply_state_update(state: dict, updates: dict) -> dict:
     return final
 
 
+def prepare_replay_context(state, method, store):
+    """Acquire fresh prerequisite evidence without restoring persisted session handles."""
+    from foundation.preconditions import precondition_keys_for_method
+    from evaluation.telemetry import utc_now_iso
+    from uuid import uuid4
+    fresh = deepcopy(state)
+    identity = 'replay-' + uuid4().hex
+    fresh.update(run_id=identity, execution_id=identity, started_at=utc_now_iso(),
+                 execution_evidence_complete=None, discovery_contexts={}, discovery_setup_context=None,
+                 discovery_actions=[], discovery_results=[], discovery_refreshes={}, discovery_budget={},
+                 http_request_counters={})
+    fresh.pop('ended_at', None)
+    with discovery_session_scope(store):
+        payload = {'action': 'measure', 'tool': 'catalog', 'method': method,
+                   'prerequisite': precondition_keys_for_method(method)[0], 'probe_group': f'catalog:{method}',
+                   'context_id': discovery_context_id(fresh, method), 'reason_code': 'frozen_input_replay_prerequisites'}
+        pending = _apply_state_update(fresh, request_discovery_action(fresh, payload, origin='diagnostic_replay'))
+        update = _serialized_http_handler(discovery_node, store)(pending)
+        prepared = _apply_state_update(pending, update)
+        method_probe_reuse(prepared, method)
+    return prepared
+
+
 def replay_method_inputs(
     source_path: str | Path, *, output_path: str | Path, input_index: int = 0,
     candidate_ids: list[str] | None = None,
@@ -401,7 +427,9 @@ def replay_method_inputs(
                         state['payload_validation_results'] = {
                             **saved_results, method: [*history, *ordered_receipts],
                         }
-                    updates = _serialized_http_handler(RUNTIME_AGENT_HANDLERS[method])(state)
+                    store = DiscoverySessionStore()
+                    state = prepare_replay_context(state, method, store)
+                    updates = _serialized_http_handler(RUNTIME_AGENT_HANDLERS[method], store)(state)
             if context.records:
                 raise RuntimeError('Method replay unexpectedly called a provider')
     finally:
@@ -410,6 +438,8 @@ def replay_method_inputs(
     final = _apply_state_update(final, scorer(final))
     artifact = {
         'kind': 'diagnostic_replay', 'source_path': str(source),
+        'run_id': final.get('run_id'), 'execution_id': final.get('execution_id'),
+        'timing': {'started_at': final.get('started_at'), 'ended_at': datetime.now(timezone.utc).isoformat()},
         'source_sha256': sha256(raw).hexdigest(), 'input_index': input_index,
         'fresh_provider_calls': 0, 'config': original['config'],
         'selected_candidate_ids': candidate_ids,
@@ -427,14 +457,14 @@ def replay_method_inputs(
                 if isinstance(state.get('probe_controls', {}).get(method), dict) else None,
         },
         'candidate_lifecycle': deepcopy(final.get('candidate_lifecycle', [])),
-        'manual_scoring_scope': 'fresh_replay_execution',
+        'evidence_scope': 'fresh_replay_execution',
         'code_sha256': {
             str(path): sha256(path.read_bytes()).hexdigest()
             for path in {
                 Path(inspect.getfile(RUNTIME_AGENT_HANDLERS[method])),
                 Path('agents/state_utils.py'), Path('foundation/verifier.py'),
                 Path('foundation/payload_validator.py'), Path('core/scorer.py'),
-                Path(inspect.getfile(manual_scoring_rows)),
+                Path(inspect.getfile(candidate_evidence_rows)),
                 Path(inspect.getfile(link_exported_request_evidence)),
                 Path('core/state.py'), Path(__file__),
             }
@@ -449,7 +479,6 @@ def replay_method_inputs(
             for event in updates.get('telemetry_events', [])
             if isinstance(event, dict)
         ],
-        'scoring_decisions': updates.get('scoring_decisions', []),
         'response_evidence': redact_secrets(updates.get('response_evidence', [])),
         'timing_evidence': updates.get('timing_evidence', []),
         'verifier_decision': updates.get('verifier_decision'),
@@ -457,6 +486,6 @@ def replay_method_inputs(
         'achieved_outcomes': final.get('achieved_outcomes', []),
     }
     link_exported_request_evidence(artifact)
-    artifact['manual_scoring_evidence'] = manual_scoring_rows(artifact)
+    publish_task_result(artifact)
     write_json_report(output, artifact)
     return artifact

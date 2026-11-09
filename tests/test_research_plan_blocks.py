@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,13 +26,24 @@ from evaluation.research_plan import (
     verify_plan,
 )
 from tesis.artifact_catalog import ArtifactCatalog
-from tests.test_autoresearch_profile import _protocol_source, synthetic_profile
+from core.evaluation_contracts import default_task_spec, freeze_task_spec
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 STUDY_PATH = REPOSITORY_ROOT / "config/research/autoresearch-primary-study-2026-10-31.json"
 EPOCH = "autoresearch-primary-2026-10-31"
 DEEPSEEK_PROFILE = "river-ai__deepseek-ai-deepseek-v4-1-flash-1017_15efb2abf693"
 LUNA_PROFILE = "openai_codex_auth"
+
+
+def _fixture_metadata():
+    return {'fixture_id': 'unit-fixture', 'protocol_version': 'unit-protocol', 'candidate_budget': 12}
+
+
+def _task_catalog():
+    return {f'{surface}:{level}': freeze_task_spec(default_task_spec(
+        surface=surface, fixture_id='unit-fixture', protocol_version='unit-protocol',
+        target_url='http://localhost/DVWA', security_level=level), frozen_at='2026-01-01T00:00:00+00:00')
+        for surface in METHODS_BY_SURFACE for level in ('low', 'medium', 'high')}
 
 
 def _schedule() -> dict[str, Any]:
@@ -67,9 +79,9 @@ def _resolved_config(
     return SimpleNamespace(
         token_price_schedule=_schedule(),
         payload_mode="hybrid",
-        scoring_profile=profile,
-        scoring_oracles=[_protocol_source()],
-        scoring_rubric_version="thesis-scoring",
+        task_catalog=_task_catalog(),
+        scoring_oracles=[],
+        evaluation_contract="task-evaluation",
         scoring_mode="ai",
         fixture_id=profile["fixture_id"],
         protocol_version=profile["protocol_version"],
@@ -96,13 +108,14 @@ def _write_config(tmp_path: Path) -> Path:
     return config_path
 
 
-def _six_outcome_family() -> dict[str, Any]:
+def _binary_family() -> dict[str, Any]:
     return {
         "stratum": "model x surface x level",
         "contrast": "linear_hybrid vs akg_guided_hybrid",
         "outcomes": list(research_plan.CONDITION_CONTRAST_OUTCOMES),
         "multiplicity": research_plan.CONDITION_CONTRAST_MULTIPLICITY,
-        "family_size": 6,
+        "family_size": 2,
+        "analysis_method": "paired_exact_binary",
         "missing_outcome_policy": research_plan.CONDITION_CONTRAST_MISSING_POLICY,
         "declaration_source": (
             "frozen research_config hashed into the plan before selection"),
@@ -116,9 +129,12 @@ def _study_document(**overrides: Any) -> dict[str, Any]:
     # Fresh synthetic launch input, not a rewrite of the dated source.
     document["research_config_version"] = research_plan.RESEARCH_CONFIG_VERSION
     document["fixture_restoration"] = None
+    document["frozen_inputs_required"] = list(research_plan.REQUIRED_FROZEN_INPUTS)
     document["design"]["multiple_comparisons"] = (
         research_plan.CONDITION_CONTRAST_MULTIPLICITY)
-    document["design"]["condition_contrast_family"] = _six_outcome_family()
+    document["design"]["condition_contrast_family"] = _binary_family()
+    document["design"]["repeat_handling"] = "retain_every_repeat_no_best_repeat_selection"
+    document["design"]["independent_matched_pairs"] = True
     document.update(overrides)
     return document
 
@@ -139,16 +155,28 @@ def _symlink_or_skip(link: Path, target: Path) -> None:
 @pytest.fixture
 def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(research_plan, "_repository_root", lambda _path: tmp_path)
+    from foundation.payload_snapshot import snapshot_hash
+    registry, manifests = {'unit-template': {'target_param': 'id'}}, {'unit-prompt': {'version': 'unit'}}
+    snapshot = {'snapshot_version': 'payload-policy-snapshot', 'policy_version': 'unit-policy',
+        'payload_policy_version': 'unit-policy', 'template_registry_version': 'unit-registry',
+        'template_registry': registry, 'template_registry_sha256': snapshot_hash(registry),
+        'prompt_manifests': manifests, 'prompt_manifests_sha256': snapshot_hash(manifests)}
+    snapshot['snapshot_sha256'] = snapshot_hash(snapshot)
+    monkeypatch.setattr(research_plan, 'payload_policy_snapshot', lambda: copy.deepcopy(snapshot))
     return tmp_path
 
 
 def _build(monkeypatch, tmp_path, config_path, *, study=None, output_epoch=None,
            config=None):
-    profile = synthetic_profile()
+    profile = _fixture_metadata()
+    resolved = config or _resolved_config(profile)
+    monkeypatch.setattr(research_plan, 'load_task_catalog', lambda _: resolved.task_catalog)
+    # This suite tests plan arithmetic/binding, not independent fixture truth.
+    monkeypatch.setattr(research_plan, 'fixture_availability', lambda *_: {'status': 'valid', 'reason': 'unit_validation_stub'})
     monkeypatch.setattr(
         research_plan,
         "load_and_resolve_config",
-        lambda **_kwargs: config or _resolved_config(profile),
+        lambda **_kwargs: resolved,
     )
     study_path = study
     if study is not None:
@@ -157,12 +185,16 @@ def _build(monkeypatch, tmp_path, config_path, *, study=None, output_epoch=None,
             # A fresh launch fixture may reuse declared axes, not an original
             # historical namespace. Explicit custom/invalid schemas stay intact.
             document["research_config_version"] = research_plan.RESEARCH_CONFIG_VERSION
+            document["frozen_inputs_required"] = list(research_plan.REQUIRED_FROZEN_INPUTS)
             document["design"]["multiple_comparisons"] = (
                 research_plan.CONDITION_CONTRAST_MULTIPLICITY)
-            document["design"]["condition_contrast_family"] = _six_outcome_family()
+            document["design"]["condition_contrast_family"] = _binary_family()
+            document["design"]["repeat_handling"] = "retain_every_repeat_no_best_repeat_selection"
+            document["design"]["independent_matched_pairs"] = True
         # The synthetic repository has no operator fixture documents; the
         # evidence-binding path is covered separately against real files.
         document["fixture_restoration"] = None
+        document["frozen_inputs_required"] = list(research_plan.REQUIRED_FROZEN_INPUTS)
         study_path = _write_study(tmp_path, document)
     return build_research_plan(
         config_path=str(config_path),
@@ -217,25 +249,13 @@ def test_study_rejects_forced_only_empty_or_malformed_blocks(
         load_research_config(path)
 
 
-def test_study_rejects_broader_or_silently_shrunk_family_wording(tmp_path):
-    document = _study_document()
-    document["design"]["multiple_comparisons"] = "paired metric family"
-    path = _write_study(tmp_path, document)
-    with pytest.raises(ValueError, match="six-outcome Holm family"):
-        load_research_config(path)
-
-    document = _study_document()
-    document["design"]["condition_contrast_family"]["missing_outcome_policy"] = (
-        "drop unavailable outcomes and adjust over the remainder")
-    path = _write_study(tmp_path, document)
-    with pytest.raises(ValueError, match="missing_outcome_policy"):
-        load_research_config(path)
-
-    document = _study_document()
-    document["design"]["condition_contrast_family"]["supplementary_families"] = []
-    path = _write_study(tmp_path, document)
-    with pytest.raises(ValueError, match="supplementary_families"):
-        load_research_config(path)
+def test_study_rejects_shrunk_or_ordinal_endpoint_family(tmp_path):
+    for field, value in [('outcomes', ['outcome_success']), ('family_size', 6),
+                         ('analysis_method', 'paired_wilcoxon'), ('missing_outcome_policy', 'drop missing')]:
+        document = _study_document()
+        document['design']['condition_contrast_family'][field] = value
+        with pytest.raises(ValueError):
+            load_research_config(_write_study(tmp_path, document))
 
 
 @pytest.mark.parametrize(
@@ -322,17 +342,17 @@ def test_planned_model_identities_reach_offline_analysis(monkeypatch, offline):
         plan, source_roots={"empty": empty_sources}, review_roots={},
     )
 
-    assert len(report["observations"]) == 108
-    assert {row["state"] for row in report["observations"]} == {"missing"}
-    assert report["model_contrasts"]["n_models"] == 2
-    assert report["model_contrasts"]["missing_model_identity"] == []
-    assert report["model_contrasts"]["status_counts"]["analyzed"] == 0
-    assert report["model_contrasts"]["status_counts"]["unsupported"] == 18
+    assert report['planned'] == len(report['rows']) == 108
+    assert report['status_counts'] == {'unstarted': 108}
+    assert {row['coordinate']['provider'] for row in report['rows']} == {DEEPSEEK_PROFILE, LUNA_PROFILE}
+    assert len({row['coordinate_id'] for row in report['rows']}) == 108
+    assert all(row['outcome_success'] is None and row['qualified_success'] is None for row in report['rows'])
+    assert report['extra_runs'] == []
 
 
 def test_default_plan_still_emits_both_blocks(monkeypatch, offline):
     config_path = _write_config(offline)
-    profile = synthetic_profile()
+    profile = _fixture_metadata()
     config = _resolved_config(profile)
     config.providers = [DEEPSEEK_PROFILE]
     config.provider = DEEPSEEK_PROFILE
@@ -364,7 +384,7 @@ def test_default_plan_still_emits_both_blocks(monkeypatch, offline):
 )
 def test_build_rejects_duplicate_configured_axes(monkeypatch, offline, attribute, values):
     config_path = _write_config(offline)
-    config = _resolved_config(synthetic_profile())
+    config = _resolved_config(_fixture_metadata())
     setattr(config, attribute, values)
 
     with pytest.raises(ValueError, match="unique"):
@@ -376,7 +396,7 @@ def test_build_rejects_duplicate_configured_axes(monkeypatch, offline, attribute
 
 def test_build_rejects_configured_reasoning_mismatch(monkeypatch, offline):
     config_path = _write_config(offline)
-    profile = synthetic_profile()
+    profile = _fixture_metadata()
     config = _resolved_config(profile, luna_effort="low")
 
     with pytest.raises(ValueError, match="reasoning_effort"):
@@ -385,7 +405,7 @@ def test_build_rejects_configured_reasoning_mismatch(monkeypatch, offline):
 
 def test_build_rejects_configured_model_or_provider_mismatch(monkeypatch, offline):
     config_path = _write_config(offline)
-    profile = synthetic_profile()
+    profile = _fixture_metadata()
     config = _resolved_config(profile)
     config.models[LUNA_PROFILE].model_name = "gpt-5.6"
 
@@ -481,9 +501,9 @@ def test_verify_rejects_forced_only_plan(monkeypatch, offline):
         verify_plan(plan_path)
 
 
-def test_verify_accepts_legacy_plan_without_declared_axes(monkeypatch, offline):
+def test_verify_rejects_prospective_plan_without_declared_axes(monkeypatch, offline):
     config_path = _write_config(offline)
-    profile = synthetic_profile()
+    profile = _fixture_metadata()
     config = _resolved_config(profile)
     config.providers = [DEEPSEEK_PROFILE]
     config.provider = DEEPSEEK_PROFILE
@@ -498,9 +518,8 @@ def test_verify_accepts_legacy_plan_without_declared_axes(monkeypatch, offline):
     plan_path.write_text(json.dumps(plan), encoding="utf-8")
     _rehash(plan_path)
 
-    verified = verify_plan(plan_path)
-
-    assert set(verified["blocks"]) == set(BLOCKS)
+    with pytest.raises(ValueError, match="declared axes"):
+        verify_plan(plan_path)
 
 
 def test_verify_rejects_changed_research_config(monkeypatch, offline):
@@ -524,7 +543,7 @@ def _summary_plan(block_names: list[str]) -> dict[str, Any]:
         "epoch_id": "offline-run",
         "blocks": {name: [{"block": name}] for name in block_names},
         "planned_counts": {**{name: 1 for name in block_names}, "total": len(block_names)},
-        "constraints": {"scoring_rubric_version": "thesis-scoring"},
+        "constraints": {"evaluation_contract": "task-evaluation"},
         "output_root": None,
     }
 
@@ -588,7 +607,7 @@ def test_artifact_plan_identity_is_required_and_must_match():
 def _block_config():
     from tesis.model_config import LLMRuntimeConfig, ModelConfig
 
-    config = _resolved_config(synthetic_profile())
+    config = _resolved_config(_fixture_metadata())
     config.models = {
         DEEPSEEK_PROFILE: ModelConfig(
             provider="openai_compatible", api_key="offline",
@@ -608,6 +627,9 @@ def _block_config():
     config.llm_cache = False
     config.llm_runtime = LLMRuntimeConfig()
     config.scoring_evaluator = {}
+    config.discovery_settings = {'max_actions': 12, 'max_requests': 40,
+        'max_refreshes': 0, 'max_excerpt_chars': 800,
+        'max_elapsed_seconds': None, 'failure_policy': 'stop'}
     return config
 
 
@@ -630,6 +652,7 @@ def test_block_runner_emits_the_frozen_plan_identity_to_executions(monkeypatch, 
         "constraints": {"repeats": 1, "fixture_restoration": None},
         "payload_policy_snapshot": {"snapshot_sha256": "c" * 64},
         "blocks": {"selection": [coordinate]},
+        "task_catalog": _task_catalog(),
     }
 
     def fake_matrix(**kwargs):
@@ -657,8 +680,8 @@ def test_block_runner_emits_the_frozen_plan_identity_to_executions(monkeypatch, 
         }
         return [artifact], aggregate
 
-    monkeypatch.setattr(
-        "evaluation.multi_llm_runner.run_provider_matrix", fake_matrix)
+    monkeypatch.setitem(
+        sys.modules, "evaluation.multi_llm_runner", SimpleNamespace(run_provider_matrix=fake_matrix))
     receipt, artifacts, _directories, _aggregate = research_plan._run_block(
         plan, "selection", output_epoch=tmp_path / "epoch")
 
@@ -687,6 +710,7 @@ def test_block_runner_rejects_an_execution_without_the_frozen_identity(monkeypat
         "constraints": {"repeats": 1, "fixture_restoration": None},
         "payload_policy_snapshot": {"snapshot_sha256": "c" * 64},
         "blocks": {"selection": [coordinate]},
+        "task_catalog": _task_catalog(),
     }
 
     def fake_matrix(**kwargs):
@@ -710,8 +734,8 @@ def test_block_runner_rejects_an_execution_without_the_frozen_identity(monkeypat
                           "unstarted": 0, "skipped": 0},
         }
 
-    monkeypatch.setattr(
-        "evaluation.multi_llm_runner.run_provider_matrix", fake_matrix)
+    monkeypatch.setitem(
+        sys.modules, "evaluation.multi_llm_runner", SimpleNamespace(run_provider_matrix=fake_matrix))
     with pytest.raises(ValueError, match="research_plan_identity"):
         research_plan._run_block(plan, "selection", output_epoch=tmp_path / "epoch")
     receipt = json.loads((tmp_path / "epoch/selection/block-run-receipt.json").read_text())
@@ -817,7 +841,7 @@ def test_runner_rejects_symlinked_plan_output_root(monkeypatch, offline):
             "forced": [{"block": "forced"}],
         },
         "planned_counts": {"selection": 1, "forced": 1, "total": 2},
-        "constraints": {"scoring_rubric_version": "thesis-scoring"},
+        "constraints": {"evaluation_contract": "task-evaluation"},
         "output_root": f"results/runs/{EPOCH}",
     }
     calls: list[str] = []

@@ -61,6 +61,52 @@ def provider_cache_tokens(
     return total, reads
 
 
+def provider_usage_quantities(
+    usage: Mapping[str, Any], raw_usage: Mapping[str, Any] | None = None,
+) -> dict[str, int | None]:
+    """Normalize independent token quantities without double-counting caches.
+
+    Normalized input already includes cache reads and writes. Native Anthropic
+    input excludes both; an absent native quantity cannot establish a total.
+    Unreported cache creation remains unavailable even when input is known.
+    """
+    native = raw_usage if isinstance(raw_usage, Mapping) and raw_usage else usage
+    total_input, reads = provider_cache_tokens(usage, native)
+    normalized_input = _tokens(usage, "input_tokens")
+    normalized_output = _tokens(usage, "output_tokens")
+    normalized_total = _tokens(usage, "total_tokens")
+    if normalized_input is not None and (
+        isinstance(usage.get("input_token_details"), Mapping)
+        or normalized_output is not None and normalized_total == normalized_input + normalized_output
+    ):
+        total_input = normalized_input
+    writes = _tokens(usage, "input_token_details", "cache_write")
+    if writes is None:
+        writes = _tokens(native, "cache_creation_input_tokens")
+    if writes is None:
+        writes = _tokens(native, "input_tokens_details", "cache_write")
+    output = _tokens(usage, "output_tokens")
+    if output is None:
+        output = _tokens(native, "output_tokens")
+    if output is None:
+        output = _tokens(native, "completion_tokens")
+    total = _tokens(usage, "total_tokens")
+    if total is None:
+        total = _tokens(native, "total_tokens")
+    if total is None and total_input is not None and output is not None:
+        total = total_input + output
+    if total_input is not None and any(
+        value is not None and value > total_input for value in (reads, writes)
+    ):
+        reads = writes = None
+    if total_input is not None and reads is not None and writes is not None and reads + writes > total_input:
+        reads = writes = None
+    if total is not None and total_input is not None and output is not None and total != total_input + output:
+        total = None
+    return {"input": total_input, "output": output, "total": total,
+            "cache_read": reads, "cache_write": writes}
+
+
 def cache_performance_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate physical attempts once and use token-weighted provider rates.
 

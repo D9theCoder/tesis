@@ -1,4 +1,4 @@
-"""Pure terminal-status mapping and conservative, rubric-backed evidence reads.
+"""Pure terminal-status mapping and conservative execution-evidence reads.
 
 Legacy aliases describe findings, never execution reliability. Historical files
 are read without mutation; an ambiguous old error remains unattributed.
@@ -32,84 +32,79 @@ def lifecycle_alias(execution_status: str | None) -> str:
 
 
 def _security_evidence(source: Mapping) -> tuple[str, StatusReason | None]:
-    """Use existing thesis-scoring proof ceilings, without changing verifier rules."""
-    from evaluation.scoring_evidence import candidate_base, oracle_negative_confirmed
-    from evaluation.thesis_scoring import _resolve
+    """Classify observed findings without executing a reviewer or an old grader."""
+    from core.evaluation_contracts import is_digest
+    from evaluation.scoring_evidence import (
+        candidate_execution_evidence, oracle_negative_confirmed,
+        verified_execution_paths,
+    )
 
     state = source.get("final_state", source)
     if not isinstance(state, Mapping):
         state = {}
     artifact = dict(source) if "final_state" in source else {
-        "final_state": state, "response_evidence": state.get("response_evidence", []),
-        "timing_evidence": state.get("timing_evidence", []), "config": {},
+        "final_state": state, "config": dict(source.get("config") or {}),
     }
-    method = source.get("target_method") or state.get("target_method") or state.get("selected_method")
-    methods = list(dict.fromkeys(([method] if method else []) + list(state.get("payload_candidates", {}))))
+    if verified_execution_paths(artifact):
+        return "confirmed", None
+
     assessed = []
     negative_refs = []
     partial = []
     missing_oracle = []
-    for selected in methods:
-        for candidate in state.get("payload_candidates", {}).get(selected, []):
+    methods = state.get("payload_candidates") or {}
+    for method, candidates in methods.items():
+        for candidate in candidates:
             cid = candidate.get("candidate_id")
             if not cid or candidate.get("stage") not in {"exploit", "bypass"}:
                 continue
-            refs = [f"#/final_state/{field}/{i}" for field in ("response_evidence", "timing_evidence")
-                for i, row in enumerate(state.get(field, []))
-                if cid in {row.get("candidate_id"), row.get("source_candidate_id")} and row.get("agent_id") == selected
-                and row.get("identity_kind") != "independent_control"]
-            if not refs:
-                if candidate.get("payload_or_logic") in state.get("tried_payloads", {}).get(selected, []):
-                    assessed.append(None)
+            owned = candidate_execution_evidence(artifact, cid, method)
+            if not owned:
                 continue
-            try:
-                base = candidate_base(artifact, cid, selected, refs)
-            except (KeyError, TypeError, ValueError, IndexError):
-                base = None  # Missing or invalid historical proof cannot establish a finding.
-            decisions = [d for d in state.get("verifier_history", [])
-                if d.get("agent_id") == selected and d.get("source") == "method_agent_evidence"
-                and any(_resolve(artifact, ref).get("visit_id") == d.get("visit_id") for ref in refs)]
-            if base == 3 and any(d.get("decision") == "confirmed" for d in decisions):
-                return "confirmed", None
-            controlled_negative = base == 0 and any(oracle_negative_confirmed(artifact, _resolve(artifact, ref))
-                for ref in refs if isinstance(_resolve(artifact, ref), dict))
-            if str(selected).startswith(("ac_", "bf_")) and not controlled_negative and (base is not None or any(
-                    d.get("reason") == "missing_independent_authorization_control" for d in decisions)):
-                # Session labels and absent attestations cannot prove a negative.
-                missing_oracle.extend(refs)
-                assessed.append(None)
-            elif base == 0 and decisions and all(d.get("decision") == "not_confirmed" for d in decisions):
-                usable = all((_resolve(artifact, ref).get("status_code") in (200, 404)
-                    or oracle_negative_confirmed(artifact, _resolve(artifact, ref)))
-                    and _resolve(artifact, ref).get("response_sha256") for ref in refs)
-                assessed.append(0 if usable else None)
-                if usable:
-                    negative_refs.extend(refs)
-            else:
-                assessed.append(None)
-                if base in (1, 2):
-                    partial.extend(refs)
+            if not state.get("payload_provenance", {}).get(cid) or not any(
+                    validation.get("candidate_id") == cid and validation.get("valid") is True
+                    for validation in state.get("payload_validation_results", {}).get(method, [])):
+                assessed.append(False)
+                continue
+            proved_negative = True
+            for index, row in owned:
+                ref = f"#/final_state/response_evidence/{index}"
+                if not isinstance(state.get("response_evidence"), list):
+                    ref = f"#/response_evidence/{index}"
+                decisions = [d for d in state.get("verifier_history", [])
+                    if d.get("agent_id") == method and d.get("visit_id") == row.get("visit_id")
+                    and d.get("source") == "method_agent_evidence" and d.get("verifier_id")
+                    and ref in d.get("evidence_refs", [])]
+                negative = bool(decisions) and all(d.get("decision") == "not_confirmed" for d in decisions)
+                if str(method).startswith(("ac_", "bf_")):
+                    controlled = oracle_negative_confirmed(artifact, row)
+                    if not controlled:
+                        missing_oracle.append((method, ref))
+                    negative = negative and controlled
+                else:
+                    negative = (negative and row.get("status_code") in (200, 404)
+                        and row.get("signal_detected") is False and is_digest(row.get("response_sha256")))
+                if negative:
+                    negative_refs.append(ref)
+                else:
+                    proved_negative = False
+                    if row.get("signal_detected") is True or any(d.get("decision") in {"confirmed", "unverified"} for d in decisions):
+                        partial.append(ref)
+            assessed.append(proved_negative)
     if missing_oracle:
-        code = "PERMISSION_ORACLE_UNAVAILABLE" if any(str(m).startswith("ac_") for m in methods) else "SESSION_ORACLE_UNAVAILABLE"
-        return "fixture_limited", reason(code, "Required independent control does not establish the candidate outcome.", missing_oracle)
-    if assessed and all(value == 0 for value in assessed):
-        return "no_finding", reason("VERIFIED_NEGATIVE", "Assessed candidates have linked negative verifier evidence.", negative_refs)
+        code = "PERMISSION_ORACLE_UNAVAILABLE" if any(str(method).startswith("ac_") for method, _ in missing_oracle) else "SESSION_ORACLE_UNAVAILABLE"
+        return "fixture_limited", reason(code, "Required independent control does not establish the candidate outcome.", [ref for _, ref in missing_oracle])
+    if assessed and all(assessed):
+        return "no_finding", reason("VERIFIED_NEGATIVE", "Executed candidates have linked negative verifier evidence.", negative_refs)
     if partial:
-        return "unconfirmed", reason("PARTIAL_SIGNAL", "Candidate evidence is below the confirmation threshold.", partial)
+        return "unconfirmed", reason("PARTIAL_SIGNAL", "Observed candidate signals lack complete confirmation proof.", partial)
     measured = source.get("measured_negative")
     if not isinstance(measured, Mapping):
         measured = state.get("measured_negative")
     if isinstance(measured, Mapping) and measured.get("complete") is True and not measured.get("methods_missing_verdict"):
-        # Bounded controls measured every required precondition false. That is a
-        # measured negative, not absent candidate proof, so the outcome must not
-        # fall through to the missing-proof label.
         verdicts = source.get("method_verdicts") or state.get("method_verdicts") or {}
         refs = [f"#/method_verdicts/{name}" for name in verdicts] or ["#/measured_negative"]
-        return "no_finding", reason(
-            "VERIFIED_NEGATIVE",
-            "Bounded controls measured every required precondition false; no candidate was eligible.",
-            refs,
-        )
+        return "no_finding", reason("VERIFIED_NEGATIVE", "Bounded controls measured all required prerequisites false.", refs)
     return "unconfirmed", reason("NO_CANDIDATE_CONFIRMATION", "Missing or ambiguous candidate proof cannot establish presence or absence.")
 
 

@@ -1,16 +1,4 @@
-"""Checkpoint recovery regression (handoff 2026-09-20, RecoveryBounds slice).
-
-Owns ONLY core/checkpoint_store.py + this file. Calls evaluation/runner.py
-and evaluation/multi_llm_runner.py as black boxes; never edits them.
-CheckpointOptIn covers opt-in forwarding, the blocked sqlite-saver default,
-completed/legacy replay flags, and both-DB creation — none of that is
-repeated here. This file covers the remainder: store-level fail-closed
-identity, abrupt-crash subprocess restart at the three safe pure boundaries
-(new OS processes, not same-process reopen), runner SQLite lifecycle on
-success/error/cancel/refusal, partial-resume flags, and shared-DB matrix
-concurrency. All DBs are tmp_path-disposable; resumed external leaves are
-stubbed and httpx is hard-guarded so no localhost DVWA traffic is possible.
-"""
+"""Store-level corrupted checkpoint decoding; local disposable SQLite only."""
 
 from __future__ import annotations
 
@@ -25,6 +13,8 @@ from core.state import WORKFLOW_PROTOCOL_VERSION, new_default_state
 
 
 def _coordinate(**overrides):
+    from core.evaluation_contracts import TASK_CONTRACT, default_task_spec, freeze_task_spec
+    from foundation.discovery import discovery_settings
     from llm.runtime import LLMRuntime
     from evaluation.runner import _effective_llm_runtime_config
     runtime = LLMRuntime(max_concurrency=overrides.pop("_concurrency", 1))
@@ -35,8 +25,13 @@ def _coordinate(**overrides):
         runtime.close()
     base = {
         "effective_llm_runtime": identity, "workflow_protocol_version": WORKFLOW_PROTOCOL_VERSION,
-        "scoring_rubric_version": "thesis-scoring", "scoring_profile": {}, "scoring_oracles": [],
-        "scoring_mode": "human", "scoring_evaluator": {}, "fixture_id": None, "protocol_version": None,
+        "evaluation_contract": TASK_CONTRACT,
+        "task_spec": freeze_task_spec(default_task_spec(surface='sqli', target_url='http://localhost/dvwa',
+            target_method='sqli_union', fixture_id='unit-checkpoint', protocol_version='unit-controls'),
+            frozen_at='2026-11-09T00:00:00+00:00'),
+        "discovery_settings": discovery_settings({}),
+        "source_hashes_sha256": 'a' * 64, "policy_epoch": None, "scoring_oracles": [],
+        "scoring_mode": "human", "scoring_evaluator": {}, "fixture_id": 'unit-checkpoint', "protocol_version": 'unit-controls',
         "evasion_max_retries": 3, "evasion_cooldown_threshold": 5,
         "target_url": "http://localhost/dvwa",
         "provider": "openai_compatible",

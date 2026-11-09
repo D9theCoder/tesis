@@ -741,13 +741,7 @@ def precondition_gate(
     *,
     phase: str = PHASE_METHOD_PROBE,
 ) -> dict[str, Any]:
-    """Assess one method's declared prerequisites before execution.
-
-    ``false`` requires measured negative evidence and rejects the method.
-    ``unknown`` is allowed only while a safe detection control can measure it
-    during the visit; otherwise the method is infeasible rather than a model
-    failure.  A forced target keeps its identity in either rejection.
-    """
+    """Gate execution independently from the reachable investigation tools."""
     keys = precondition_keys_for_method(method)
     statuses = statuses_snapshot(state, method)
     false_keys = [key for key in keys if statuses.get(key) == "false"]
@@ -766,6 +760,11 @@ def precondition_gate(
                 "false_keys": [], "unknown_keys": unknown_keys,
                 "safe_control_available": False,
                 "evidence_refs": evidence_refs}
+    if unknown_keys and state.get("discovery_policy"):
+        return {"method": method, "required": keys, "status": statuses,
+                "decision": "reject", "reason": "precondition_investigation_required",
+                "false_keys": [], "unknown_keys": unknown_keys,
+                "safe_control_available": safe_available, "evidence_refs": evidence_refs}
     return {"method": method, "required": keys, "status": statuses,
             "decision": "allow", "reason": "precondition_measurable" if unknown_keys else "precondition_proved",
             "false_keys": [], "unknown_keys": unknown_keys,

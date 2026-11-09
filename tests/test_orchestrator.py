@@ -1,74 +1,117 @@
-"""Tests for 3-surface orchestrator."""
+"""Decision-owner units: stop, request measurements and select supported contexts."""
+import json
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
 
 from agents.orchestrator import orchestrator
-from tests.support import READY_RECEIPT
+from tests.test_discovery import state_for, action, measured_state
 
-def test_orchestrator_stops_when_budget_exhausted():
-    """Verifies orchestrator stops when budget exhausted behavior."""
-    state = {
-        "target_url": "http://localhost/dvwa",
-        "readiness": READY_RECEIPT,
-        "confirmed_vulns": [],
-        "achieved_outcomes": [],
-        "iteration_count": 30,
-        "max_iterations": 30,
-        "security_level": "low",
-        "llm_provider": "openai_compatible",
-        "current_surface": "sqli",
-        "observations": {},
-        "attempted_agents": [],
-        "blocked_agents": [],
-        "failure_agents": [],
-        "scores": {},
-        "evasion_enabled": False,
-        "evasion_mode": "reactive",
-        "evasion_max_retries": 3,
-        "consecutive_clean_responses": 0,
-    }
-    update = orchestrator(state)
-    assert update["next_agent"] == "scorer"
-    assert update["task_result"] == "INCOMPLETE"
-    assert update["incomplete_reason"] == "ITERATION_LIMIT"
 
-def test_orchestrator_stops_without_model_call_after_method_exhaustion(monkeypatch):
-    """An exhausted viable set stops deterministically with a terminal reason."""
-    class FakeLLM:
-        def invoke(self, messages):
-            return type("Response", (), {
-                "content": '{"next_agent":"scorer","reason_code":"best_viable"}',
-            })()
+def model(monkeypatch, decision):
+    monkeypatch.setattr('agents.orchestrator.current_call_context', lambda: None)
+    monkeypatch.setattr('agents.orchestrator.get_llm', lambda *_args, **_kw: SimpleNamespace(invoke=lambda _m: SimpleNamespace(content=json.dumps(decision))))
 
-    monkeypatch.setattr("agents.orchestrator.get_llm", lambda *args, **kwargs: FakeLLM())
-    result = orchestrator({
-        "target_url": "http://localhost/dvwa",
-        "readiness": READY_RECEIPT,
-        "security_level": "high",
-        "llm_provider": "openai_compatible",
-        "current_surface": "access_control",
-        "observations": {"force_browse_endpoints_visible": True},
-        "confirmed_vulns": [],
-        "achieved_outcomes": [],
-        "attempted_agents": ["ac_force_browse"],
-        "blocked_agents": [],
-        "failure_agents": [],
-        "scores": {},
-        "method_scores": {},
-        "iteration_count": 2,
-        "max_iterations": 30,
-        "payload_mode": "llm_mutation_only",
-        "experiment_condition": "akg_guided_hybrid",
-        "evasion_enabled": False,
-        "evasion_mode": "reactive",
-        "evasion_max_retries": 3,
-        "evasion_cooldown_threshold": 5,
-        "consecutive_clean_responses": 0,
-    })
 
-    assert result["next_agent"] == "scorer"
-    assert result["task_result"] == "INCOMPLETE"
-    assert result["incomplete_reason"] == "ALL_METHODS_EXHAUSTED"
-    assert any(
-        event["event"] == "orchestrator.stop"
-        and event["payload"] == {"reason": "ALL_METHODS_EXHAUSTED"}
-        for event in result["telemetry_events"]
-    )
+def test_budget_stop_never_calls_provider(monkeypatch):
+    state = state_for()
+    state.update(iteration_count=1, max_iterations=1)
+    monkeypatch.setattr('agents.orchestrator.get_llm', lambda *_: pytest.fail('budget stop called provider'))
+    assert orchestrator(state)['workflow_stop_reason'] == 'budget_exhausted'
+
+
+def test_action_budget_stops_before_provider(monkeypatch):
+    state = state_for()
+    state.update(discovery_settings={'max_actions': 1}, discovery_actions=[{'action_id': 'already'}])
+    monkeypatch.setattr('agents.orchestrator.get_llm', lambda *_: pytest.fail('budget stop called provider'))
+    assert orchestrator(state)['workflow_stop_reason'] == 'discovery_action_budget_exhausted'
+
+
+@pytest.mark.parametrize('condition', ['linear_hybrid', 'akg_guided_hybrid'])
+def test_unknown_measurement_is_requested_without_execution(monkeypatch, condition):
+    state = state_for()
+    state['experiment_condition'] = condition
+    model(monkeypatch, action(state))
+    result = orchestrator(state)
+    assert result['next_agent'] == 'discovery'
+    assert result['discovery_request']['method'] == 'sqli_union'
+    assert 'selected_method' not in result and 'task_result' not in result
+    assert result['discovery_actions'][0]['origin'] == 'model_orchestrator'
+
+
+def test_forced_method_identity_survives_model_requested_measurement_and_selection(monkeypatch):
+    state, _ = measured_state(monkeypatch)
+    model(monkeypatch, action(state, kind='select'))
+    result = orchestrator(state)
+    assert result['next_agent'] == 'payload_candidate_builder'
+    assert result['selected_method'] == 'sqli_union'
+    assert result['selection_history'][0]['decision_origin'] == 'forced'
+    assert result['iteration_count'] == 1
+    assert 'task_result' not in result
+
+
+def test_model_cannot_select_unmeasured_method(monkeypatch):
+    state = state_for()
+    model(monkeypatch, action(state, kind='select'))
+    result = orchestrator(state)
+    assert result['next_agent'] == 'scorer'
+    assert result['selection_rejections'][0]['reason_code'] == 'precondition_investigation_required'
+
+
+def test_provider_error_is_controlled_stop_without_bulk_fallback(monkeypatch):
+    state = state_for()
+    monkeypatch.setattr('agents.orchestrator.get_llm', lambda *_args, **_kw: (_ for _ in ()).throw(RuntimeError('provider error')))
+    result = orchestrator(state)
+    assert result['workflow_stop_reason'] == 'provider_failure'
+    assert not result.get('fallback_events')
+    assert result['discovery_results'][0]['request_executed'] is False
+
+
+def test_malformed_action_is_rejected_without_fallback(monkeypatch):
+    state = state_for()
+    model(monkeypatch, {'action': 'shell', 'tool': 'arbitrary', 'reason_code': 'invalid'})
+    result = orchestrator(state)
+    assert result['workflow_stop_reason'] == 'invalid_discovery_action'
+    assert result['discovery_results'][0]['requested_action']['action'] == 'shell'
+    assert not result.get('fallback_events')
+
+
+def test_cross_surface_forced_method_is_infeasible(monkeypatch):
+    state = state_for('ac_idor')
+    state['current_surface'] = 'sqli'
+    monkeypatch.setattr('agents.orchestrator.get_llm', lambda *_: pytest.fail('out-of-scope target called provider'))
+    result = orchestrator(state)
+    assert result['next_agent'] == 'scorer'
+    assert result['workflow_stop_reason'] == 'no_permitted_investigation'
+
+
+def test_ineligible_selection_is_reported_as_rejected(monkeypatch):
+    state, _ = measured_state(monkeypatch)
+    model(monkeypatch, action(state, kind='select'))
+    monkeypatch.setattr('agents.orchestrator.eligible_methods', lambda _state: [])
+    result = orchestrator(state)
+    assert result['selection_rejections']
+    assert result['discovery_results'][-1]['status'] == 'rejected'
+    assert not result.get('selection_history')
+
+
+def test_budget_expiring_during_model_call_stops_before_tool_dispatch(monkeypatch):
+    state = state_for()
+    decision = action(state)
+    expired = False
+    def invoke(_messages):
+        nonlocal expired
+        expired = True
+        return SimpleNamespace(content=json.dumps(decision))
+    monkeypatch.setattr('agents.orchestrator.current_call_context', lambda: None)
+    monkeypatch.setattr('agents.orchestrator.get_llm', lambda *_args, **_kwargs: SimpleNamespace(invoke=invoke))
+    deadline = lambda _state: 'discovery_time_budget_exhausted' if expired else None
+    monkeypatch.setattr('agents.orchestrator.discovery_stop_reason', deadline)
+    monkeypatch.setattr('foundation.discovery.discovery_stop_reason', deadline)
+    result = orchestrator(state)
+    assert result['workflow_stop_reason'] == 'discovery_time_budget_exhausted'
+    assert result['next_agent'] == 'scorer'
+    assert not result.get('discovery_request')
+    assert result['discovery_results'][0]['request_executed'] is False
+    assert result['discovery_results'][0]['requested_action'] == decision

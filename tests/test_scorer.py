@@ -1,38 +1,24 @@
-"""Regression tests for the DVWA LangGraph framework.
+"""Pure terminal report publication, without running a workflow graph."""
+from copy import deepcopy
 
-This module verifies current behavior for state handling, routing, payloads,
-LLM adapters, agents, evaluation, or CLI integration without changing runtime
-code."""
-
-
-from core.scorer import scorer
-from core.state import new_default_state
+from core.scorer import scorer, build_score_report
+from tests.test_task_evaluation import task_artifact
 
 
-def test_scorer_clamps_out_of_range_values():
-    """Verifies scorer clamps out of range values behavior."""
-    state = new_default_state()
-    state["scores"] = {"sqli_union": 99, "ac_idor": -5}
+def test_terminal_node_publishes_one_compact_result_and_preserves_input():
+    artifact = task_artifact()
+    state = {**artifact['final_state'], 'config': artifact['config'], 'run_id': artifact['run_id'],
+             'execution_id': artifact['execution_id'], 'started_at': artifact['started_at'],
+             'validation_scope': artifact['validation_scope']}
+    before = deepcopy(state)
     update = scorer(state)
-    assert update["scores"]["sqli_union"] == 4
-    assert update["scores"]["ac_idor"] == 0
+    assert update['task_result']['outcome_success'] == update['task_result']['qualified_success'] == 1
+    assert update['score_report']['task_result'] == update['task_result']
+    assert state == before
+    assert 'Srun' not in update and 'composite_scores' not in update
 
 
-def test_scorer_preserves_all_dimensions_and_weighted_composite():
-    state = new_default_state()
-    state.update({
-        "selected_method": "sqli_union",
-        "method_scores": {"sqli_union": 3},
-        "exploitation_scores": {"sqli_union": 3},
-        "chain_scores": {"sqli_union": 4},
-        "payload_candidates": {
-            "sqli_union": [{"candidate_id": "candidate-1", "payload_or_logic": "1 UNION SELECT"}],
-        },
-        "payload_scores": {"candidate-1": 3},
-    })
-
-    update = scorer(state)
-
-    assert update["output_scores"]["sqli_union"] == 4
-    assert update["composite_scores"]["sqli_union"] == 3.3
-    assert update["summary"]["output_scores"]["sqli_union"] == 4
+def test_no_task_spec_keeps_terminal_assessment_unavailable():
+    result = build_score_report({})['task_result']
+    assert result['outcome_success'] is None and result['qualified_success'] is None
+    assert result['validity']['reason'] == 'task_spec_missing'

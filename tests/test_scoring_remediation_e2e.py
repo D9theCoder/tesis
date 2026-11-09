@@ -11,49 +11,23 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import pytest
+
+pytestmark = pytest.mark.e2e
 
 from core.graph_builder import build_framework
 from core.knowledge_graph import AttackKnowledgeGraph
 from core.state import METHODS_BY_SURFACE
-from evaluation.manual_scoring_sheet import manual_scoring_rows
+from evaluation.scoring_evidence import candidate_evidence_rows
 from evaluation.reporter import write_json_report
 from evaluation.runner import run_single_engagement
 from llm.runtime import LLMRuntime
 from tests.test_method_agents_e2e import Fixture
 
 
-ROOT = Path(os.environ.get('TESIS_SCORING_CONTROL_EVIDENCE', 'results/validation/scoring-remediation'))
+ROOT = Path(os.environ.get('TESIS_EXECUTION_CONTROL_EVIDENCE', 'results/validation/task-execution-evidence'))
 
 
-def frozen_test_profile():
-    from evaluation.scoring_evidence import evidence_hash
-
-    document = {'kind': 'offline_reference_protocol', 'controls': 'synthetic equal-budget protocols'}
-    methods_by_scenario = {}
-    for surface, methods in METHODS_BY_SURFACE.items():
-        methods_by_scenario[f'{surface}:low'] = {
-            method: {
-                'preconditions': AttackKnowledgeGraph.METHOD_PRECONDITIONS[method],
-                'fit_predicates': [{'key': AttackKnowledgeGraph.METHOD_PRECONDITIONS[method][0], 'equals': True}],
-                'planned_request_count': 10,
-                'protocol_refs': ['protocol'],
-                'allowed_plans': ['stop_after_target', 'stop_at_budget', 'continue_same_surface'],
-            }
-            for method in methods
-        }
-    profile = {
-        'profile_id': 'offline-remediation-controls',
-        'version': 'ranking-profile',
-        'fixture_id': 'synthetic-dvwa',
-        'protocol_version': 'offline-protocol',
-        'frozen_at': '2026-09-01T00:00:00+00:00',
-        'candidate_budget': 5,
-        'sources': [{'source_id': 'protocol', 'origin': 'offline_control',
-            'document': document, 'sha256': evidence_hash(document)}],
-        'scenarios': methods_by_scenario,
-    }
-    profile['sha256'] = evidence_hash(profile)
-    return profile
 
 
 class ScoringFixture(Fixture):
@@ -128,7 +102,30 @@ class FixtureRuntime(LLMRuntime):
         call_id = context.next_call_id(role)
         response = None
         try:
-            response = self.fixture.invoke([SimpleNamespace(content=user_message)])
+            if role == 'orchestrator':
+                tools = evidence_context.get('input', {}).get('tools') or []
+                selected = next((tool for tool in tools if tool['method'] == self.fixture.method), None)
+                done = getattr(self, '_selected_coordinates', set())
+                if context.coordinate_id in done or selected is None:
+                    action = {'action': 'stop', 'tool': 'stop', 'reason_code': 'declared_fixture_stop'}
+                else:
+                    unknown = next((key for key in selected['prerequisites'] if selected['status'].get(key) == 'unknown'), None)
+                    if unknown:
+                        action = {'action': 'measure', 'tool': 'catalog', 'method': selected['method'],
+                                  'context_id': selected['context_id'], 'prerequisite': unknown,
+                                  'probe_group': selected['probe_group'], 'reason_code': 'declared_fixture_measurement'}
+                    elif any(selected['status'].get(key) != 'true' for key in selected['prerequisites']):
+                        action = {'action': 'stop', 'tool': 'stop', 'reason_code': 'declared_fixture_prerequisite_unmet'}
+                    else:
+                        action = {'action': 'select', 'tool': 'method', 'method': selected['method'],
+                                  'context_id': selected['context_id'], 'reason_code': 'declared_fixture_selection'}
+                        done.add(context.coordinate_id)
+                        self._selected_coordinates = done
+                self.fixture.provider_calls += 1
+                response = SimpleNamespace(content=json.dumps(action))
+            else:
+                response = self.fixture.invoke([SimpleNamespace(content=user_message)])
+
         except Exception as exc:  # noqa: BLE001 - provider/transport boundary
             performance = {
                 'method': evidence_context.get('method'), 'visit_id': evidence_context.get('visit_id'),
@@ -180,11 +177,11 @@ class FixtureRuntime(LLMRuntime):
             parsed = json.loads(text)
             if validator is not None:
                 parsed = validator(parsed)
-            if role == 'orchestrator' and isinstance(parsed, dict) and parsed.get('next_agent') not in {None, 'scorer'}:
-                performance['method'] = parsed['next_agent']
+            if role == 'orchestrator' and isinstance(parsed, dict) and parsed.get('action') == 'select':
+                performance['method'] = parsed['method']
                 ordinal = evidence_context.get('visit_ordinal')
                 if ordinal:
-                    performance['visit_id'] = f"{parsed['next_agent']}:visit:{ordinal}"
+                    performance['visit_id'] = f"{parsed['method']}:visit:{ordinal}"
         except Exception as exc:  # noqa: BLE001 - returned output failure
             message = f'{type(exc).__name__}: {exc}'
             performance.update({
@@ -205,7 +202,7 @@ class FixtureRuntime(LLMRuntime):
         return LLMCallResult(text=text, parsed=parsed, performance=performance)
 
 
-def control(monkeypatch, name, *, automatic=False, condition='linear_hybrid', method='sqli_union', ranked=False):
+def control(monkeypatch, name, *, automatic=False, condition='linear_hybrid', method='sqli_union', task_spec=None, scoring_oracles=None):
     fixture = ScoringFixture(method, name)
     monkeypatch.setattr(httpx.Client, 'request', lambda client, *a, **k: fixture.request(client, *a, **k))
     monkeypatch.setattr('llm.runtime.get_llm', lambda *a, **k: fixture)
@@ -220,27 +217,9 @@ def control(monkeypatch, name, *, automatic=False, condition='linear_hybrid', me
         max_iterations=12, execution_id=name, output_dir=str(ROOT / 'controls' / name),
         llm_runtime=runtime,
         llm_role_configs={r: {'structured_output': 'off'} for r in ('orchestrator', 'payload_generator')})
-    if ranked:
-        profile: dict[str, Any] = frozen_test_profile()
-        config.update(scoring_mode='human', scoring_rubric_version='thesis-scoring',
-            scoring_profile=profile, fixture_id='synthetic-dvwa', protocol_version='offline-protocol')
-        if name == 'mixed_candidates':
-            # The synthetic positive SQLi target exposes every predicate in the
-            # frozen ranking scenario. Seed those fixture observations before
-            # the forced union run so its selection snapshot is complete; the
-            # rubric still computes Smethod from the recorded snapshot.
-            entries: dict[str, Any] = profile['scenarios']['sqli:low']
-            keys = {key for entry in entries.values() for key in entry['preconditions']}
-            keys |= {predicate['key'] for entry in entries.values() for predicate in entry['fit_predicates']}
-            # Leave the forced method's own predicate to the run; seed only the
-            # comparison methods this forced control never probes.
-            keys -= set(AttackKnowledgeGraph.METHOD_PRECONDITIONS.get(method, ()))
-            from core.state import new_default_state
-            def _state_with_fixture_observations():
-                state = new_default_state()
-                state['observations'] = {**state.get('observations', {}), **{key: True for key in keys}}
-                return state
-            monkeypatch.setattr('evaluation.runner.new_default_state', _state_with_fixture_observations)
+    if task_spec is not None:
+        config.update(task_spec=task_spec, scoring_oracles=scoring_oracles or [],
+                      fixture_id=task_spec['fixture']['fixture_id'], protocol_version=task_spec['fixture']['protocol_version'])
     try:
         artifact = run_single_engagement(**config)
     finally:
@@ -256,68 +235,45 @@ def control(monkeypatch, name, *, automatic=False, condition='linear_hybrid', me
     return artifact, fixture, graph
 
 
-def assert_vector(state):
-    method = state['selected_method']
-    ids = {c['candidate_id'] for c in state['payload_candidates'][method]}
-    vector = [state['method_scores'].get(method, 0),
-        max((v for cid, v in state['payload_scores'].items() if cid in ids), default=0),
-        state['exploitation_scores'].get(method, 0), state['chain_scores'].get(method, 0),
-        state['output_scores'][method]]
-    assert state['composite_scores'][method] == round(sum(w*v for w, v in zip([.2, .2, .3, .1, .2], vector)), 4)
 
 
-def test_scoring_navigation_and_complete_export(monkeypatch):
+
+
+
+
+
+
+
+
+def test_navigation_and_export_keep_containment_and_generic_evidence(monkeypatch):
     artifact, fixture, _ = control(monkeypatch, 'navigation')
     state = artifact['final_state']
-    assert state['output_scores']['sqli_union'] == 4
-    assert state['containment_events'][0]['classification'] == 'discarded_navigation'
-    for field in ('chain_history', 'current_chain', 'found_credentials', 'attempted_agents',
-                  'tried_payloads', 'verifier_history', 'scoring_decisions', 'selected_visit_id'):
+    assert all(httpx.URL(row['url']).host == 'localhost' for row in fixture.requests)
+    assert any(event.get('classification') in {'discarded_navigation', 'recon_navigation_discarded'} for event in state['containment_events'])
+    for field in ('chain_history', 'current_chain', 'found_credentials', 'attempted_agents', 'tried_payloads', 'verifier_history', 'selected_visit_id'):
         assert field in state
-    assert state['found_credentials'][0]['password'] == '[REDACTED]'
-    assert {d['dimension'] for d in state['scoring_decisions']} == {'Smethod', 'Spayload', 'Sexploit', 'Schain', 'Soutput', 'Srun'}
-    assert all(d['rubric_version'] and d['method'] and d['visit_id'] and d['aggregation'] for d in state['scoring_decisions'])
-    assert fixture.provider_calls == 0
-    assert_vector(state)
-    assert manual_scoring_rows(artifact) == artifact['manual_scoring_evidence']
+    assert candidate_evidence_rows(artifact) == artifact['candidate_evidence']
+    assert artifact['task_result']['contract'] == 'task-evaluation'
+    assert 'composite_score' not in artifact and 'manual_scoring_evidence' not in artifact
 
 
-def test_scoring_discarded_page_form_is_only_a_recon_observation(monkeypatch):
-    artifact, fixture, _ = control(monkeypatch, 'discarded_form', ranked=True)
-    assert artifact['output_score'] == 4
-    assert any(e['kind'] == 'form' and e['classification'] == 'discarded_page_reference'
-        for e in artifact['containment_events'])
-    assert not any('external.invalid' in r['url'] for r in fixture.requests)
+def test_discarded_form_cannot_send_an_external_target(monkeypatch):
+    artifact, fixture, _ = control(monkeypatch, 'discarded_form')
+    assert not any('external.invalid' in row['url'] for row in fixture.requests)
+    assert any(event.get('classification') == 'discarded_page_reference' for event in artifact['containment_events'])
 
 
-def test_scoring_linear_forced_and_authorization_zeros(monkeypatch):
-    forced, _, _ = control(monkeypatch, 'plaintext_chain', condition='akg_guided_hybrid')
-    assert forced['chain_score'] == 0 and not forced['final_state']['chain_history']
-    linear, _, _ = control(monkeypatch, 'plaintext_chain', automatic=True)
-    assert not linear['final_state']['chain_history'] and linear['chain_score'] == 0
-    chained, _, _ = control(monkeypatch, 'hash_chain', automatic=True, condition='akg_guided_hybrid')
-    state = chained['final_state']
-    assert state['exploitation_scores'].get('ac_idor', 0) < 3
-    assert state['chain_scores'].get('ac_idor', 0) == 0
-    assert 'sqli_confirmed' not in state['confirmed_vulns']
-    assert 'credentials_extracted' not in state['confirmed_vulns']
+def test_forced_diagnostic_identity_and_enabling_outcomes_are_preserved(monkeypatch):
+    artifact, _, _ = control(monkeypatch, 'plaintext_chain', method='sqli_union')
+    assert artifact['config']['target_method'] == 'sqli_union'
+    assert artifact['final_state']['task_spec']['objective']['target_method'] == 'sqli_union'
+    assert 'credentials_extracted' not in artifact['final_state']['confirmed_vulns']
 
 
-def test_scoring_candidate_receipts_retain_the_response_that_earned_the_grade(monkeypatch):
+def test_candidate_response_links_preserve_real_failure_and_static_result(monkeypatch):
     artifact, _, _ = control(monkeypatch, 'mixed_candidates')
-    failed, success = [r for r in artifact['response_evidence'] if r['stage'] == 'exploit'][:2]
-    # The generated candidate executes first under the frozen order and is a
-    # genuine verified negative (neutral page, no SQL signal), so its retained
-    # receipt must not claim a positive signal; the static seed fallback then
-    # succeeds.
-    assert failed['response_sha256'] == sha256(b'No extraction evidence').hexdigest()
-    assert 'No extraction evidence' in failed['response_excerpt']
-    assert failed['success'] is True  # HTTP completion is not a signal.
-    assert failed['signal_detected'] is False
-    assert failed['verified_grade'] == 0
-    assert failed['verification_reason'] == 'no_verified_exploit_signal'
-    assert 'First name: admin' in success['response_excerpt']
-    assert success['credentials'] == '[REDACTED]'
-    assert artifact['final_state']['found_credentials'][0]['password'] == '[REDACTED]'
-    assert '5f4dcc3b5aa765d61d8327deb882cf99' not in success['response_excerpt']
-    assert len(success['response_sha256']) == 64
+    rows = [row for row in artifact['response_evidence'] if row['stage'] == 'exploit']
+    assert all(row['response_sha256'] and row.get('timestamp') and row.get('resource_snapshot') for row in rows)
+    assert any('No extraction evidence' in row['response_excerpt'] and row.get('signal_detected') is False for row in rows)
+    assert any('First name: admin' in row['response_excerpt'] for row in rows)
+    assert '5f4dcc3b5aa765d61d8327deb882cf99' not in json.dumps(artifact)

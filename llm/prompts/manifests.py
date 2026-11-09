@@ -53,23 +53,8 @@ def _input_schema(builder: Any) -> dict[str, Any]:
     return {"parameters": params}
 
 
-class OrchestratorPromptInput(TypedDict, total=False):
-    """Typed builder input for orchestrator method selection."""
-
-    current_surface: str
-    viable_methods: list[str]
-    observations: dict[str, bool]
-    attempted_agents: list[str]
-    blocked_agents: list[str]
-    failure_agents: list[str]
-    scores: dict[str, int]
-    method_scores: dict[str, int] | None
-    confirmed_vulns: list[str]
-    achieved_outcomes: list[str]
-    security_level: str
-    payload_mode: str
-    iteration_count: int
-    max_iterations: int
+class OrchestratorPromptInput(TypedDict):
+    state: dict[str, Any]
 
 
 class PayloadPromptInput(TypedDict, total=False):
@@ -119,22 +104,7 @@ def build_orchestrator_prompt_typed(inputs: OrchestratorPromptInput) -> str:
     """
     from llm.prompts.orchestrator_prompt import build_orchestrator_prompt
 
-    return build_orchestrator_prompt(
-        current_surface=str(_require(inputs, "current_surface")),
-        viable_methods=list(_require(inputs, "viable_methods")),
-        observations=dict(_require(inputs, "observations")),
-        attempted_agents=list(inputs.get("attempted_agents", [])),
-        blocked_agents=list(inputs.get("blocked_agents", [])),
-        failure_agents=list(inputs.get("failure_agents", [])),
-        scores=dict(inputs.get("scores", {})),
-        method_scores=inputs.get("method_scores"),
-        confirmed_vulns=list(_require(inputs, "confirmed_vulns")),
-        achieved_outcomes=list(_require(inputs, "achieved_outcomes")),
-        security_level=str(inputs.get("security_level", "low")),
-        payload_mode=str(inputs.get("payload_mode", "static_only")),
-        iteration_count=_bounded_int(inputs.get("iteration_count", 0)),
-        max_iterations=_bounded_int(inputs.get("max_iterations", 0)),
-    )
+    return build_orchestrator_prompt(state=dict(_require(inputs, "state")))
 
 
 def build_payload_generation_prompt_typed(inputs: PayloadPromptInput) -> str:
@@ -192,21 +162,7 @@ def _orchestrator_parts() -> dict[str, Any]:
     from llm.prompts.orchestrator_prompt import build_orchestrator_prompt
     from llm.runtime import ORCHESTRATOR_SCHEMA_VERSION
 
-    exemplar = build_orchestrator_prompt(
-        current_surface="sqli",
-        viable_methods=["sqli_union"],
-        observations={"sqli_endpoint_present": True},
-        attempted_agents=[],
-        blocked_agents=[],
-        failure_agents=[],
-        scores={},
-        confirmed_vulns=[],
-        achieved_outcomes=[],
-        security_level="low",
-        payload_mode="static_only",
-        iteration_count=0,
-        max_iterations=5,
-    )
+    exemplar = build_orchestrator_prompt(state={"current_surface": "sqli", "task_spec": {}})
     return {
         "builder": build_orchestrator_prompt,
         "system_message": _ORCHESTRATOR_SYSTEM_MESSAGE,

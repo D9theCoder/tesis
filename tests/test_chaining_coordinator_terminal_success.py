@@ -1,38 +1,20 @@
-"""Regression coverage for confirmed findings at chain exhaustion."""
-
-from core.chaining_coordinator import (
-    confirmed_success_achieved,
-    evaluate_chain_route,
-)
-from tests.test_chaining_coordinator import proved_chain_source
-from tests.support import READY_RECEIPT
-
-def _brute_force_chain_state(**overrides):
-    state = {
-        "iteration_count": 5,
-        "max_iterations": 30,
-        "current_surface": "brute_force",
-        "experiment_condition": "akg_guided_hybrid",
-        "confirmed_vulns": ["bf_spray_confirmed"],
-        "achieved_outcomes": ["authenticated_session"],
-        "attempted_agents": ["bf_dictionary", "bf_spray", "ac_force_browse", "ac_idor"],
-        "blocked_agents": [],
-        "failure_agents": [],
-        "observations": {"no_rate_limit": True, "force_browse_endpoints_visible": True},
-        "readiness": dict(READY_RECEIPT),
-        **proved_chain_source("authenticated_session"),
-    }
-    state.update(overrides)
-    return state
+"""Local task success and chain applicability remain separate terminal facts."""
+from core.evaluation_contracts import assess_task
+from tests.test_task_evaluation import task_artifact, refreeze
 
 
-def test_achieved_outcome_without_confirmed_vulnerability_is_not_success():
-    """An enabling outcome must not be promoted to a confirmed vulnerability."""
-    state = _brute_force_chain_state(confirmed_vulns=[])
+def test_optional_failed_chain_retains_independently_verified_local_goal():
+    artifact = task_artifact()
+    task = artifact['final_state']['task_spec']
+    task['chain'] = {'mode': 'optional', 'minimum_transitions': 1, 'destination_goal': 'authenticated_session'}
+    refreeze(artifact)
+    artifact['final_state'].update(chain_history=[{'route_id': 'route', 'status': 'failed'}], chain_assessment={'assessed': True})
+    result = assess_task(artifact)
+    assert result['outcome_success'] == result['qualified_success'] == 1
+    assert result['chain']['completed'] is False
 
-    assert not confirmed_success_achieved(state)
-    next_agent, event = evaluate_chain_route(state)
 
-    assert next_agent == "scorer"
-    assert event["reason"] == "all_methods_exhausted"
-    assert event["incomplete_reason"] == "ALL_METHODS_FAILED"
+def test_raw_confirmed_node_cannot_replace_candidate_execution_proof():
+    artifact = task_artifact(success=False)
+    artifact['final_state']['confirmed_vulns'] = ['sqli_union_confirmed']
+    assert assess_task(artifact)['outcome_success'] == 0

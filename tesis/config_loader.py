@@ -56,11 +56,6 @@ def _round_trip_yaml() -> YAML:
 
 
 def mask_secret(value: str, *, unmasked_tail: int = 4) -> str:
-    """Handles mask secret behavior for this module.
-
-    Args:
-        value: Value used by this function.
-        unmasked_tail: Value used by this function."""
     if not value:
         return ""
     if len(value) <= unmasked_tail:
@@ -88,11 +83,6 @@ def load_yaml_config(path: str | Path) -> dict[str, Any]:
 
 
 def save_yaml_config(path: str | Path, payload: Mapping[str, Any]) -> Path:
-    """Handles save yaml config behavior for this module.
-
-    Args:
-        path: Value used by this function.
-        payload: Value used by this function."""
     config_path = Path(path)
     config_path.parent.mkdir(parents=True, exist_ok=True)
     stream = StringIO()
@@ -122,7 +112,6 @@ def dump_yaml_config(payload: Mapping[str, Any]) -> str:
 
 
 def _resolve_env_refs(value: Any, secret_overrides: Mapping[str, str] | None = None) -> Any:
-    """Supports resolve env refs behavior for this module."""
     if isinstance(value, dict):
         return {k: _resolve_env_refs(v, secret_overrides) for k, v in value.items()}
     if isinstance(value, list):
@@ -131,7 +120,6 @@ def _resolve_env_refs(value: Any, secret_overrides: Mapping[str, str] | None = N
         return value
 
     def _replace(match: re.Match[str]) -> str:
-        """Supports replace behavior for this module."""
         env_key = match.group(1)
         env_value = (secret_overrides or {}).get(env_key, os.getenv(env_key))
         if env_value is None:
@@ -142,10 +130,6 @@ def _resolve_env_refs(value: Any, secret_overrides: Mapping[str, str] | None = N
 
 
 def resolve_env_references(config: dict[str, Any], *, secret_overrides: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Handles resolve env references behavior for this module.
-
-    Args:
-        config: Value used by this function."""
     return _resolve_env_refs(config, secret_overrides)
 
 
@@ -154,7 +138,6 @@ def _parse_bool(raw: str) -> bool:
 
 
 def _coerce_bool(value: Any) -> bool:
-    """Supports coerce bool behavior for this module."""
     if isinstance(value, bool):
         return value
     if value is None:
@@ -328,11 +311,6 @@ def _normalize_runtime_overrides(values: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def merge_config(base: dict[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
-    """Handles merge config behavior for this module.
-
-    Args:
-        base: Value used by this function.
-        override: Value used by this function."""
     merged: dict[str, Any] = dict(base)
     for key, value in override.items():
         if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
@@ -343,7 +321,6 @@ def merge_config(base: dict[str, Any], override: Mapping[str, Any]) -> dict[str,
 
 
 def _extract_cli_overrides(cli_args: Mapping[str, Any]) -> dict[str, Any]:
-    """Supports extract cli overrides behavior for this module."""
     overrides: dict[str, Any] = {}
     key_mapping: dict[str, str] = {
         "target": "target_url",
@@ -502,7 +479,6 @@ def validate_payload_mode(payload_mode: str) -> None:
 
 
 def _default_model_name(provider: str) -> str:
-    """Supports default model name behavior for this module."""
     if provider == "gemini":
         return "gemini-3-flash-preview"
     if provider == "openai":
@@ -513,7 +489,6 @@ def _default_model_name(provider: str) -> str:
 
 
 def _default_api_key(provider: str) -> str:
-    """Supports default api key behavior for this module."""
     if provider == "openai_codex_auth":
         return ""
     if provider == "gemini":
@@ -869,12 +844,24 @@ def _validate_token_price_schedule(schedule: Mapping[str, Any]) -> None:
 
 
 def _validate_engagement_config(config: EngagementConfig) -> None:
-    """Supports validate engagement config behavior for this module."""
     validate_target_url(config.target_url)
     from evaluation.thesis_scoring import validate_scoring_config
     validate_scoring_config(config.scoring_mode, config.scoring_evaluator)
     from evaluation.scoring_evidence import validate_evidence_config
-    validate_evidence_config(config.scoring_rubric_version, config.scoring_profile, config.scoring_oracles)
+    validate_evidence_config(config.evaluation_contract, config.task_spec, config.scoring_oracles)
+    from foundation.discovery import discovery_settings
+    if not isinstance(config.discovery_settings, Mapping):
+        raise ConfigError("discovery_settings must be a mapping")
+    config.discovery_settings = discovery_settings({'discovery_settings': config.discovery_settings})
+    if not isinstance(config.task_catalog, dict):
+        raise ConfigError("task_catalog must be a mapping of declared coordinate tasks")
+    for key, task in config.task_catalog.items():
+        if not isinstance(key, str) or len(key.split(":")) != 2:
+            raise ConfigError("task_catalog keys must be surface:security_level")
+        validate_evidence_config(config.evaluation_contract, task, config.scoring_oracles)
+        surface, level = key.split(":")
+        if surface not in task['scope']['surfaces'] or level not in SECURITY_LEVELS:
+            raise ConfigError("task_catalog coordinate is outside declared DVWA scope")
     _validate_policy_epoch(config.scoring_policy_epoch)
     _validate_token_price_schedule(config.token_price_schedule)
     if config.fixture_restoration_evidence:
@@ -1161,8 +1148,13 @@ def load_and_resolve_config(*, config_path: str, cli_args: Mapping[str, Any],
 
     import json
     evidence_config = {}
+    retired = {"scoring_profile", "scoring_rubric_version", "ranking_profile"} & set(merged)
+    if retired:
+        raise ConfigError("Retired grading configuration; use evaluation_contract and frozen task_spec/task_catalog")
     for key, default in (
-        ("scoring_profile", {}),
+        ("task_spec", {}),
+        ("task_catalog", {}),
+        ("discovery_settings", {}),
         ("scoring_oracles", []),
         ("scoring_policy_epoch", {}),
         ("token_price_schedule", {}),
@@ -1184,8 +1176,10 @@ def load_and_resolve_config(*, config_path: str, cli_args: Mapping[str, Any],
         payload_mode=payload_mode,
         scoring_mode=str(merged.get("scoring_mode", "human")).strip().lower(),
         scoring_evaluator=dict(merged.get("scoring_evaluator") or {}),
-        scoring_rubric_version=str(merged.get("scoring_rubric_version", "thesis-scoring")),
-        scoring_profile=evidence_config["scoring_profile"],
+        evaluation_contract=str(merged.get("evaluation_contract", "task-evaluation")),
+        task_spec=evidence_config["task_spec"],
+        task_catalog=evidence_config["task_catalog"],
+        discovery_settings=evidence_config["discovery_settings"],
         scoring_oracles=evidence_config["scoring_oracles"],
         scoring_policy_epoch=dict(evidence_config["scoring_policy_epoch"] or {}),
         token_price_schedule=dict(evidence_config["token_price_schedule"] or {}),
@@ -1231,7 +1225,12 @@ def load_and_resolve_config(*, config_path: str, cli_args: Mapping[str, Any],
     )
 
     config.scoring_evaluator = _resolve_scoring_evaluator(config.scoring_evaluator, config.models)
-    _validate_engagement_config(config)
+    try:
+        _validate_engagement_config(config)
+    except ConfigError:
+        raise
+    except (ValueError, TypeError) as exc:
+        raise ConfigError(f"Invalid task/evaluation configuration: {exc}") from exc
     form_name = FORM_MATRIX if config.matrix else FORM_SINGLE
     field_errors = validate_field_schema(asdict(config), form=form_name)
     if field_errors:

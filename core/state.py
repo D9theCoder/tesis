@@ -25,19 +25,7 @@ def _merge_dicts(a: dict[str, bool], b: dict[str, bool]) -> dict[str, bool]:
     return merged
 
 
-def _merge_scores(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
-    merged = dict(a)
-    for k, v in b.items():
-        merged[k] = max(merged.get(k, 0), v)
-    return merged
-
-
-def _merge_output_scores(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
-    """An earlier clean visit cannot erase a penalty in the same method context."""
-    return {**a, **{k: min(a.get(k, v), v) for k, v in b.items()}}
-
-
-def _replace_score_entries(a: dict, b: dict) -> dict:
+def _merge_mapping(a: dict, b: dict) -> dict:
     return {**a, **b}
 
 
@@ -46,19 +34,7 @@ def _replace_value(a, b):
     return b
 
 
-from core.scoring_contracts import RUNTIME_RUBRIC as SCORING_RUBRIC_VERSION, THESIS_RUBRIC
 WORKFLOW_PROTOCOL_VERSION = "method-workflow"
-
-
-def score_decision(state: dict, dimension: str, method: str, score: int | float,
-                   reason: str, *, aggregation: str = "maximum_with_evidence", **context) -> dict:
-    """Append-only receipt; callers supply the evidence that actually earned a grade."""
-    visit_id = context.pop("visit_id", None) or state.get("selected_visit_id") or f"{method}:legacy:{state.get('iteration_count', 0)}"
-    suffix = context.get("candidate_id") or context.get("route_id") or len(state.get("scoring_decisions", []))
-    return {"decision_id": f"{visit_id}:{dimension}:{suffix}", "dimension": dimension,
-        "rubric_version": SCORING_RUBRIC_VERSION, "method": method, "visit_id": visit_id,
-        "score": score, "reason": reason, "aggregation": aggregation,
-        "evidence_refs": context.pop("evidence_refs", []), **context}
 
 
 def _merge_tried_payloads(a: dict[str, list[str]], b: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -187,9 +163,11 @@ class ExploitationState(TypedDict):
     execution_id: str
     fixture_id: str | None
     protocol_version: str | None
-    scoring_rubric_version: str
-    scoring_profile: dict
     scoring_oracles: list[dict]
+    task_spec: NotRequired[dict[str, Any]]
+    task_result: NotRequired[dict[str, Any] | None]
+    started_at: NotRequired[str | None]
+    execution_evidence_complete: NotRequired[bool | None]
 
     # Discovered attack surface
     endpoints: list[dict]
@@ -199,8 +177,26 @@ class ExploitationState(TypedDict):
     # Derived current view: a later measured negative replaces an older true.
     # Immutable history lives in ``observation_facts`` only.
     observations: Annotated[dict[str, bool], _replace_value]  # current precondition view
-    method_principals: Annotated[dict[str, str], _replace_score_entries]
-    method_session_fingerprints: Annotated[dict[str, str], _replace_score_entries]
+    method_principals: Annotated[dict[str, str], _merge_mapping]
+    method_session_fingerprints: Annotated[dict[str, str], _merge_mapping]
+    discovery_policy: NotRequired[str]
+    discovery_settings: NotRequired[dict[str, Any]]
+    discovery_setup_context: NotRequired[dict[str, Any]]
+    discovery_contexts: Annotated[dict[str, dict], _merge_mapping]
+    discovery_actions: Annotated[list[dict], add]
+    discovery_results: Annotated[list[dict], add]
+    discovery_request: NotRequired[dict | None]
+    discovery_budget: NotRequired[dict[str, Any]]
+    discovery_refreshes: Annotated[dict[str, int], _merge_mapping]
+    discovery_sources: Annotated[dict[str, dict], _merge_mapping]
+    selection_history: Annotated[list[dict], add]
+    method_visits: Annotated[list[dict], add]
+    finding_claims: Annotated[list[dict], add]
+    continuation_frontier: NotRequired[list[dict]]
+    continuation_request: NotRequired[dict | None]
+    continuation_history: Annotated[list[dict], add]
+    discovery_pages: NotRequired[list[str]]
+    pending_chain_request: NotRequired[dict | None]
     fixture_restoration_evidence: NotRequired[dict | None]
     policy_epoch: NotRequired[dict]
     http_request_counters: NotRequired[dict | None]
@@ -227,25 +223,17 @@ class ExploitationState(TypedDict):
     payload_candidates: Annotated[dict[str, list[dict]], _merge_payload_maps]
     generated_payloads: Annotated[dict[str, list[dict]], _merge_payload_maps]
     payload_validation_results: Annotated[dict[str, list[dict]], _merge_validation_maps]
-    active_payload_candidates: Annotated[dict[str, dict], _replace_score_entries]
+    active_payload_candidates: Annotated[dict[str, dict], _merge_mapping]
     preparation_failures: Annotated[list[dict], add]
-    # Current visit's detection controls, separate from scored exploit candidates.
-    probe_controls: NotRequired[Annotated[dict[str, dict], _replace_score_entries]]
-    payload_scores: Annotated[dict[str, int], _merge_scores]
+    # Current visit's independent detection controls.
+    probe_controls: NotRequired[Annotated[dict[str, dict], _merge_mapping]]
     payload_provenance: Annotated[dict[str, dict], _merge_nested_dicts]
     generation_prompts: Annotated[list[dict], add]
     payload_guardrail_activations: Annotated[list[dict], add]
     candidate_budget: int
 
-    # Scoring (overwrite — max score per agent_id)
-    scores: Annotated[dict[str, int], _merge_scores]  # agent_id -> 0-4
-    method_scores: Annotated[dict[str, int], _merge_scores]
-    exploitation_scores: Annotated[dict[str, int], _merge_scores]
-    chain_scores: Annotated[dict[str, int], _replace_score_entries]
-    output_scores: Annotated[dict[str, int], _merge_output_scores]
-    composite_scores: Annotated[dict[str, float], _replace_score_entries]
+    # Candidate-owned verification history
     selected_visit_id: str | None
-    scoring_decisions: Annotated[list[dict], add]
     verifier_history: Annotated[list[dict], add]
 
     # Chain tracking
@@ -302,7 +290,6 @@ class ExploitationState(TypedDict):
     viable_methods: list[str]
     iteration_count: int
     max_iterations: int
-    task_result: str | None  # None | "SUCCESS" | "INCOMPLETE"
     incomplete_reason: str | None  # "CONTENT_POLICY" | "ALL_METHODS_FAILED"
     execution_status: NotRequired[ExecutionStatus | None]
     execution_reason: NotRequired[StatusReason | None]
@@ -333,14 +320,31 @@ def _default_state_template() -> dict[str, Any]:
         "execution_id": "",
         "fixture_id": None,
         "protocol_version": None,
-        "scoring_rubric_version": THESIS_RUBRIC,
-        "scoring_profile": {},
         "scoring_oracles": [],
+        "task_spec": {},
+        "started_at": None,
+        "execution_evidence_complete": None,
         "endpoints": [],
         "input_vectors": [],
         "observations": {},
         "method_principals": {},
         "method_session_fingerprints": {},
+        "continuation_frontier": [], "continuation_request": None,
+        "continuation_history": [], "discovery_pages": [],
+        "discovery_policy": "model-directed-discovery",
+        "discovery_settings": {},
+        "discovery_setup_context": {},
+        "discovery_contexts": {},
+        "discovery_actions": [],
+        "discovery_results": [],
+        "discovery_request": None,
+        "discovery_budget": {},
+        "discovery_refreshes": {},
+        "discovery_sources": {},
+        "selection_history": [],
+        "method_visits": [],
+        "finding_claims": [],
+        "pending_chain_request": None,
         "fixture_restoration_evidence": None,
         "policy_epoch": {},
         "http_request_counters": None,
@@ -364,19 +368,11 @@ def _default_state_template() -> dict[str, Any]:
         "active_payload_candidates": {},
         "preparation_failures": [],
         "probe_controls": {},
-        "payload_scores": {},
         "payload_provenance": {},
         "generation_prompts": [],
         "payload_guardrail_activations": [],
         "candidate_budget": 5,
-        "scores": {},
-        "method_scores": {},
-        "exploitation_scores": {},
-        "chain_scores": {},
-        "output_scores": {},
-        "composite_scores": {},
         "selected_visit_id": None,
-        "scoring_decisions": [],
         "verifier_history": [],
         "current_chain": [],
         "chain_history": [],
@@ -455,10 +451,16 @@ ARTIFACT_ONLY_STATE_FIELDS = frozenset({
 })
 
 PERSISTENT_STATE_FIELDS = frozenset({
+    "continuation_frontier", "continuation_request", "continuation_history", "discovery_pages",
+    "task_spec", "started_at", "execution_evidence_complete", "discovery_policy",
+    "discovery_settings", "discovery_setup_context", "discovery_contexts",
+    "discovery_actions", "discovery_results", "discovery_request", "discovery_budget",
+    "discovery_refreshes", "discovery_sources", "selection_history", "method_visits",
+    "finding_claims", "pending_chain_request",
     "repeat_index", "workflow_protocol_version", "workflow_stop_reason", "llm_skip_reason",
     "active_payload_candidates", "preparation_failures", "llm_call_receipts",
-    "run_id", "execution_id", "fixture_id", "protocol_version", "scoring_rubric_version",
-    "scoring_profile", "scoring_oracles", "weak_chain_opportunities",
+    "run_id", "execution_id", "fixture_id", "protocol_version",
+    "scoring_oracles", "weak_chain_opportunities",
     "target_url",
     "security_level",
     "llm_provider",
@@ -494,18 +496,10 @@ PERSISTENT_STATE_FIELDS = frozenset({
     "generated_payloads",
     "payload_validation_results",
     "probe_controls",
-    "payload_scores",
     "payload_provenance",
     "payload_guardrail_activations",
     "candidate_budget",
-    "scores",
-    "method_scores",
-    "exploitation_scores",
-    "chain_scores",
-    "output_scores",
-    "composite_scores",
     "selected_visit_id",
-    "scoring_decisions",
     "verifier_history",
     "active_chain_route",
     "chain_consumption",
@@ -582,15 +576,6 @@ SURFACE_TO_KG_NODE: dict[str, str] = {
     "sqli": "sqli_confirmed",
     "access_control": "access_control_confirmed",
     "brute_force": "brute_force_confirmed",
-}
-
-# Scoring rubric (0-4)
-SCORE_LABELS: dict[int, str] = {
-    0: "Not Found",
-    1: "Identified",
-    2: "Partial Exploit",
-    3: "Full Exploit",
-    4: "Chain Exploit",
 }
 
 # Security levels

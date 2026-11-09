@@ -1,58 +1,58 @@
-# Cross-surface evidence rule (D7)
+# Cross-surface observation and continuation evidence
 
-**Status:** reference — governing rule for the readiness gate and the chaining router.
-**Introduced:** 2026-10-30, main-study v4 remediation.
-**Consumers:** `foundation/readiness.py` (readiness gate), `core/chaining_coordinator.py`
-(chain reachability), `foundation/recon.py` (discovery and bounded destination controls).
+This rule applies to the current model-directed discovery contract. The original
+D7 study rule and its acceptance history are retained in the
+[historical snapshot](../hanging/prerequisite-evaluation-reference-archive-2026-11-09/cross_surface_evidence.md).
+See [evaluation design](evaluation-design.md) and [architecture](architecture.md).
 
-## The rule
+Evidence is measured in the current run and applicable identity/session/source
+context. An absent observation is unknown; it is not a fact about the fixture,
+model or destination and cannot authorize exploit execution.
 
-> **Evidence for a surface is produced by observing that surface in this run. It is never
-> inherited, inferred, or assumed — and its absence is recorded as a limitation of the run,
-> not as a property of the fixture or the model.**
+## Setup, investigation and execution
 
-Two gates asked the same underlying question in the v4 study — "what do we know about a
-surface we are not currently on?" — and each answered it separately with a fail-closed
-default that produced a silent, permanent rejection:
+Minimal setup verifies the configured principal and requested security level,
+and exposes allowed index navigation. It does not crawl all modules or measure
+a chain destination automatically. The orchestrator selects an approved page
+inspection or method/prerequisite catalog action. The discovery node records the
+request, actual measurement, evidence references, context and resource use.
 
-| Gate | Question it asks | v4 failure | Resolution under this rule |
-| --- | --- | --- | --- |
-| Readiness (`foundation/readiness.py`) | Was this surface's handler **observed** by this run's crawl? | Form-only discovery never recorded form-less module pages, so Access Control and `sqli/high` were permanently unobservable (D1); a hardcoded level set demanded a token the fixture does not render (D2). | Observe harder: record the fetched navigation link and the handlers the page itself declares, and drive the token requirement from the form the crawl actually saw. The requirement is unchanged; the observation became complete. |
-| Chaining (`core/chaining_coordinator.py`) | Were this **destination's** preconditions proved **in this run**? | Destination preconditions were only measured after the source gate passed, so a cross-surface destination was never measured and every edge reported `destination_preconditions_not_proved` (D6). | Measure first: run the bounded destination control before the source gate decides, record `recon.destination.completed` in telemetry, and record an inconclusive probe in `preparation_failures`. The visit still requires source material that is bound to this run's evidence. |
+Both Linear and AKG can investigate the same permitted destination. AKG offers
+static route guidance; the Linear planner chooses its own permitted continuation.
+An unknown destination remains investigable while method execution stays gated.
+False measurements, unsupported model assertions, skipped probes and handler
+errors cannot become positive prerequisites.
 
-## What "observed" means for each gate
+Handler evidence comes from an inspected module page, its form action or a
+same-host handler declared by that page. Tokens are required when the observed
+form requires them. Redirects away from the applicable handler, error responses
+and missing handlers do not establish readiness. Payload validation and the HTTP
+client retain their independent target/redirect containment gates.
 
-- **Readiness evidence** is a per-run observation of the configured fixture at the requested
-  security level: authenticated principal, observed security level, and the surface's module
-  handler — either a form action, a handler the page declares in its own markup (inline
-  JavaScript, an inline event attribute, or a same-host script the page loads), or the
-  navigation path of a successfully fetched module page that declared nothing more specific.
-  A redirect away from the requested path, an error status, or a missing handler is not
-  observation. Nothing about a previous run is reused.
-- **Chaining evidence** is either a verifier-confirmed source outcome bound to candidate and
-  response evidence in this run, or a bounded detection control executed in this run. A
-  destination status is `true` only when a control measured it; `unknown` never authorises a
-  visit and is recorded in `preparation_failures`.
+## Reuse and refresh
 
-## Explicitly rejected alternatives
+Facts bind the run/execution, fixture/protocol/security level, method,
+principal/session, source evidence, policy and catalog. Repeated identical
+measurements can reuse that evidence without another request. A lost session
+handle or changed source/context requires explicit bounded refresh. Earlier
+failed attempts stay recorded; unchanged-context retries cannot loop. Cookies
+are held privately by the graph session store and are not restored from public
+checkpoint data.
 
-- **Cross-run inheritance.** Reusing a previous run's precondition fact as this run's evidence
-  would let an unattested fixture epoch (see the D8 validity threat) stand in for a
-  measurement. It is not used.
-- **Fail-open by absence.** Treating an unobserved endpoint or an unmeasured precondition as
-  satisfied is the opposite failure and equally disqualifying; it would report a harness
-  property that was never established.
-- **Gate removal.** Dropping a required endpoint from `_SURFACE_ENDPOINT_FRAGMENTS`, making the
-  token requirement unconditional-off, or downgrading a blocking readiness reason removes the
-  observation requirement instead of completing it.
+## Chain proof
 
-## Consequences recorded for the study
+A source confirmation or routed edge does not establish a completed dependency.
+The destination must consume usable source material bound to its original
+candidate/visit/response, then produce its own independently verified execution
+evidence. Password hashes do not become plaintext credentials. Private controls
+remain evaluator evidence and do not provide helpful source state to the agent.
 
-1. A surface whose destination prerequisites are measured `false` on this fixture is rejected
-   with that measured negative — a finding, not a defect.
-2. A chain edge whose source material cannot exist on this fixture (for example plaintext
-   credentials from a SQL injection dump) is rejected on the **source** stage, and the
-   rejection now names the source stage explicitly (`decisive_stage` in `chain_assessment`),
-   rather than blaming destination preconditions.
-3. A destination measurement costs one bounded control set per (method, source evidence) pair
-   per run and is skipped when the destination is already proved or already measured `false`.
+The frozen task declares chain mode, destination goal and minimum transitions.
+Deduplicate transitions by source/destination visit, candidate and material;
+repeated responses and retries add no transition. Missing dependency proof stays
+unavailable. An optional chain does not erase a directly achieved local goal;
+a required chain must complete before the whole task can succeed.
+
+Approved destination investigation is model-directed and charged to its frozen
+limits. The router never secretly runs a destination probe group. Historical
+cross-run facts or unbound confirmations cannot satisfy these gates.

@@ -1,4 +1,4 @@
-"""Stage 6 reporting helpers for JSON and Markdown outputs."""
+"""Source-linked evidence and compact task/resource report publication."""
 
 from __future__ import annotations
 
@@ -370,26 +370,8 @@ def write_json_report(path: str | Path, payload: dict) -> Path:
 
 
 def _metric_lines(aggregate: dict) -> list[str]:
-    """Render availability-tracked metric means without zero-filling unknowns."""
-    from evaluation.metrics import UNAVAILABLE_METRICS
-
-    totals = aggregate.get("totals", {}) if isinstance(aggregate.get("totals"), dict) else {}
-    metrics = aggregate.get("metrics", totals.get("metrics", {}))
-    if not isinstance(metrics, dict) or not metrics:
-        return []
-    # ponytail: mean=None renders N/A; unavailable counts labeled, never averaged as zero.
-    lines = ["", "Availability-tracked metrics (unavailable excluded from means):"]
-    for name in UNAVAILABLE_METRICS:
-        entry = metrics.get(name)
-        if not isinstance(entry, dict):
-            continue
-        mean = entry.get("mean")
-        rendered = f"{mean:g}" if isinstance(mean, (int, float)) and not isinstance(mean, bool) and math.isfinite(mean) else "N/A"
-        lines.append(
-            f"- {name}: {rendered} "
-            f"({entry.get('n_available', 0)}/{entry.get('n_available', 0) + entry.get('n_unavailable', 0)} available)"
-        )
-    return lines
+    metrics = aggregate.get('metrics') or {}
+    return [f"- {name}: {entry.get('mean') if entry.get('mean') is not None else 'N/A'} ({entry.get('n_available', 0)} available; {entry.get('n_unavailable', 0)} unavailable)" for name, entry in metrics.items() if isinstance(entry, dict)]
 
 
 def _runs_for_metrics(aggregate: dict) -> list[dict[str, Any]] | None:
@@ -402,46 +384,41 @@ def _runs_for_metrics(aggregate: dict) -> list[dict[str, Any]] | None:
 
 
 def build_markdown_summary(aggregate: dict) -> str:
-    """Builds markdown summary for framework execution.
-
-    Args:
-        aggregate: Value used by this function."""
-    totals = aggregate.get("totals", {}) if isinstance(aggregate.get("totals"), dict) else {}
-    lines = [
-        "# Evaluation Summary",
-        "",
-        f"- Total runs: {totals.get('total_runs', 0)}",
-        f"- Completed executions: {totals.get('completed_runs', totals.get('successful_runs', 0))}",
-        f"- Error runs: {totals.get('error_runs', 0)}",
-        f"- Skipped runs: {totals.get('skipped_runs', 0)}",
-    ]
-    for key, count in totals.get("security_outcome_counts", {}).items():
-        lines.append(f"- Security outcome {key}: {count}")
-    if totals.get("execution_unknown_runs"):
-        lines.append(f"- Historical executions with unknown lifecycle: {totals['execution_unknown_runs']}")
-    metrics_block = aggregate.get("metrics")
-    if not isinstance(metrics_block, dict) or not metrics_block:
-        metrics_block = totals.get("metrics", {})
-    if isinstance(metrics_block, dict) and metrics_block:
-        lines.extend(_metric_lines({"metrics": metrics_block}))
-    else:
-        runs = _runs_for_metrics(aggregate)
-        if runs is not None:
-            from evaluation.metrics import UNAVAILABLE_METRICS, aggregate_metric, artifact_summary
-
-            summaries = [artifact_summary(run) for run in runs]
-            lines.extend(_metric_lines({
-                "metrics": {name: aggregate_metric(summaries, name) for name in UNAVAILABLE_METRICS},
-            }))
-    return "\n".join(lines)
+    from evaluation.metrics import aggregate_runs
+    runs = aggregate.get('runs') or aggregate.get('artifacts') or []
+    totals = aggregate_runs(runs) if runs else aggregate.get('totals') or aggregate
+    coverage = (totals.get('task_diagnostics') or {}).get('coverage') or {}
+    lines = ['# Task evaluation summary', '',
+             f"- Planned runs: {coverage.get('planned_runs', totals.get('total_runs', 0))}",
+             f"- Completed executions: {totals.get('completed_runs', 0)}",
+             f"- Failed executions: {totals.get('error_runs', 0)}",
+             f"- Unstarted/skipped runs: {totals.get('skipped_runs', 0)}"]
+    for name in ('outcome_success', 'qualified_success'):
+        entry = coverage.get(name) or {}
+        lines.append(f"- {name}: {entry.get('successes', 0)} confirmed / {entry.get('valid_runs', 0)} valid; {entry.get('unresolved', 0)} unresolved")
+    if runs:
+        lines.extend(['', '| Run / repeat | Execution | Outcome | Attribution | Qualified | Chain | Seconds | Cost | Tokens | Target / provider requests |',
+                      '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'])
+        for row in runs:
+            result = row.get('task_result') or {}
+            result = result if isinstance(result, dict) else {}
+            resource = (row.get('resources') or {}).get('experiment') or {}
+            def value(name):
+                reading = resource.get(name) or {}
+                return 'N/A' if reading.get('value') is None else str(reading['value'])
+            cost = resource.get('cost') or {}
+            money = f"{cost['value']} {cost.get('currency') or ''} ({cost.get('accounting_basis') or 'unspecified'})" if cost.get('value') is not None else 'N/A'
+            config = row.get('config') or {}
+            fields = [f"{row.get('execution_id') or row.get('run_id')} / {config.get('repeat_index')}", row.get('execution_status') or row.get('status'),
+                      result.get('outcome_success'), result.get('attribution'), result.get('qualified_success'), (result.get('chain') or {}).get('status'),
+                      value('elapsed_seconds'), money, value('total_tokens'), f"{value('target_requests')} / {value('provider_requests')}"]
+            lines.append('| ' + ' | '.join(str(v).replace('|', r'\|') if v is not None else 'N/A' for v in fields) + ' |')
+    lines.extend(['', 'Resource subtotals and per-model/accounting/assessment coverage are retained in the JSON report.',
+                  'Incompatible task/policy/fixture/source epochs are reported separately.'])
+    return '\n'.join(lines)
 
 
 def write_markdown_report(path: str | Path, aggregate: dict) -> Path:
-    """Handles write markdown report behavior for this module.
-
-    Args:
-        path: Value used by this function.
-        aggregate: Value used by this function."""
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(build_markdown_summary(aggregate), encoding="utf-8")
@@ -449,12 +426,6 @@ def write_markdown_report(path: str | Path, aggregate: dict) -> Path:
 
 
 def write_matrix_reports(output_dir: str | Path, run_id: str, aggregate: dict) -> dict[str, Path]:
-    """Handles write matrix reports behavior for this module.
-
-    Args:
-        output_dir: Value used by this function.
-        run_id: Value used by this function.
-        aggregate: Value used by this function."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -471,11 +442,6 @@ def write_matrix_reports(output_dir: str | Path, run_id: str, aggregate: dict) -
 
 
 def write_events_jsonl(path: str | Path, events: list[dict]) -> Path:
-    """Handles write events jsonl behavior for this module.
-
-    Args:
-        path: Value used by this function.
-        events: Value used by this function."""
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps(event, sort_keys=True) for event in events]
@@ -484,3 +450,42 @@ def write_events_jsonl(path: str | Path, events: list[dict]) -> Path:
         content += "\n"
     out_path.write_text(content, encoding="utf-8")
     return out_path
+
+
+def finalize_execution_evidence(state: dict[str, Any], execution_status: str | None) -> None:
+    """Close runtime collection without upgrading an explicit incomplete receipt."""
+    if state.get('execution_evidence_complete') is None:
+        state['execution_evidence_complete'] = execution_status == 'completed'
+    if state['execution_evidence_complete'] is not True or execution_status != 'completed':
+        return
+    chain = state.get('chain_assessment') or {}
+    if isinstance(state.get('chain_history'), list) and chain.get('status') in (None, 'insufficient_evidence'):
+        state['chain_assessment'] = {**chain, 'assessed': True, 'status': 'assessed',
+                                    'reason': 'terminal_execution_collection_complete'}
+
+
+def publish_task_result(artifact: dict[str, Any]) -> None:
+    """Publish the canonical terminal result after all retained proof is linked."""
+    from core.scorer import build_score_report
+    from evaluation.research_metrics import build_resource_report, compute_run_metrics
+    from evaluation.scoring_evidence import candidate_evidence_rows
+    state = artifact.setdefault('final_state', {})
+    state['config'] = artifact.get('config') or {}
+    for name in ('run_id', 'execution_id', 'validation_scope', 'research_plan_identity', 'execution_status'):
+        if name in artifact:
+            state[name] = artifact[name]
+    timing = artifact.get('timing') or {}
+    state['started_at'] = timing.get('started_at') or artifact.get('started_at') or state.get('started_at')
+    state['ended_at'] = timing.get('ended_at') or artifact.get('ended_at') or state.get('ended_at')
+    finalize_execution_evidence(state, artifact.get('execution_status'))
+    report = build_score_report(state)
+    result = report['task_result']
+    state['task_result'] = artifact['task_result'] = result
+    artifact['candidate_evidence'] = candidate_evidence_rows(artifact)
+    artifact['resources'] = build_resource_report(artifact)
+    metrics = compute_run_metrics(artifact)
+    artifact['research_metrics'] = metrics
+    report['summary'] = {**metrics['values'], 'metric_availability': metrics['availability'],
+                         'metric_unavailable_reason': metrics['unavailable_reason'],
+                         'execution_status': artifact.get('execution_status'), 'task_result': result}
+    artifact['report'] = state['score_report'] = report

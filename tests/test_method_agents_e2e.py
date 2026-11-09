@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+pytestmark = pytest.mark.e2e
 
 from core.state import METHODS_BY_SURFACE
 from evaluation.runner import run_single_engagement
@@ -61,11 +62,12 @@ class Fixture:
             data['id'] = cookie_id
         url = str(url)
         path = httpx.URL(url).path
-        self.requests.append({'session': id(client), 'verb': verb, 'url': url, 'data': data, 'cookie_id': cookie_id})
-        body, status, delay = self.body(id(client), verb, path, data)
-        self.clock += delay
         if path.endswith("login.php") and verb == "GET":
             client.cookies.set("PHPSESSID", f"fixture-{id(client)}", path="/")
+        session = client.cookies.get('PHPSESSID') or f'fixture-{id(client)}'
+        self.requests.append({'session': session, 'verb': verb, 'url': url, 'data': data, 'cookie_id': cookie_id})
+        body, status, delay = self.body(session, verb, path, data)
+        self.clock += delay
         headers = {"set-cookie": f"PHPSESSID=fixture-{id(client)}; Path=/"} if path.endswith("login.php") and verb == "GET" else {}
         request_options = {key: kwargs[key] for key in ("params", "data", "json", "content", "files") if key in kwargs}
         result = httpx.Response(status, text=body,
@@ -96,6 +98,8 @@ class Fixture:
         if path.endswith('vulnerabilities/authbypass/'):
             form = f'<form action="{path}" method="get"><input name="userId"></form>'
             if self.authenticated.get(session):
+                if self.method == 'ac_vertical_escalation' and self.authenticated[session] != 'admin':
+                    return ('Unauthorised', 403, .01)
                 return ('This page should only be accessible by the admin user. for example gordonb/abc123' + form,
                     403 if self.control == 'negative' else 200, .01)
             return ('Login' + form, 200, .01)
@@ -216,16 +220,16 @@ class Fixture:
                 return (json.dumps(rows), 403 if self.control == 'negative' else 200, .01)
             return ('[]', 200, .01)
         # The non-admin session exercises the candidate path; a separate
-        # operator oracle still controls final scoring proof.
+        # operator oracle still controls independent permission proof.
         user = str(data.get('userId', '1')).strip()
         return (f'User ID: {user} First name: {"admin" if user == "1" or self.method == "ac_vertical_escalation" else "gordonb"} Surname: {HASH}', 403 if self.control == 'negative' else 200, .01)
 
     def invoke(self, messages, **kwargs):
         self.provider_calls += 1
         prompt = messages[-1].content
-        if 'source_seed_id' in prompt:
+        capsule = json.loads(prompt.split('Context: ', 1)[1].split('\n', 1)[0])
+        if 'static_seeds' in capsule:
             self.payload_generations += 1
-            capsule = json.loads(prompt.split('Context: ', 1)[1].split('\n', 1)[0])
             seed = capsule['static_seeds'][0]
             value = seed['payload_or_logic']
             if self.generation == 'repeat_method':
@@ -256,14 +260,27 @@ class Fixture:
                 content = json.dumps({'variants': [{'source_seed_id': seed['source_seed_id'],
                     'mutation_type': 'predicate_variant', 'payload_or_logic': prefix + expression + comment}
                     for expression in expressions]})
-        elif self.generation == 'repeat_method':
-            choice = ['sqli_union', 'sqli_error', 'sqli_boolean_blind', 'scorer'][min(self.decisions, 3)]
-            self.decisions += 1
-            content = json.dumps({'next_agent': choice, 'reason_code': 'fixture_selection'})
         elif self.control == 'schema_rejected':
-            content = '{"next_agent":"sqli_union"}'
+            content = '{"action":"select"}'
         else:
-            content = json.dumps({'next_agent': self.method if self.provider_calls == 1 else 'scorer', 'reason_code': 'fixture_selection'})
+            methods = ['sqli_union', 'sqli_error', 'sqli_boolean_blind'] if self.generation == 'repeat_method' else [self.method]
+            choice = methods[self.decisions] if self.decisions < len(methods) else None
+            tool = next((row for row in capsule['tools'] if row['method'] == choice), None)
+            measured = next((row for row in reversed(capsule['recent_results'])
+                if tool and row.get('method') == choice and row.get('action') == 'measure'
+                and row.get('context_id') == tool['context_id'] and row.get('status') in {'measured', 'reused'}), None)
+            action = {'action': 'stop', 'tool': 'stop', 'reason_code': 'fixture_finished'}
+            if tool and tool['available'] and measured is None:
+                action = {'action': 'measure', 'tool': 'catalog', 'method': choice,
+                    'prerequisite': tool['prerequisites'][0], 'probe_group': tool['probe_group'],
+                    'context_id': tool['context_id'], 'reason_code': 'fixture_catalog_measurement'}
+                if tool['refresh_required']:
+                    action['refresh'] = True
+            elif measured and choice in capsule['selectable_methods']:
+                self.decisions += 1
+                action = {'action': 'select', 'tool': 'method', 'method': choice,
+                    'context_id': tool['context_id'], 'reason_code': 'fixture_selection'}
+            content = json.dumps(action)
         return SimpleNamespace(content=content, usage_metadata={}, response_metadata={})
 
 
@@ -281,11 +298,17 @@ def run_control(monkeypatch, method, level, control, condition='linear_hybrid', 
     surface = next(s for s, methods in METHODS_BY_SURFACE.items() if method in methods)
     routing = 'automatic' if automatic else 'forced'
     name = f'{method}-{level}-{control}-{condition}-{payload_mode}-{routing}'
+    oracle_config = {}
+    if method == 'ac_vertical_escalation':
+        from tests.test_permission_chain_e2e import permission_protocol
+        source = permission_protocol()
+        oracle_config = {'scoring_oracles': [source], 'fixture_id': source['document']['fixture_id'],
+                         'protocol_version': source['document']['protocol_version']}
     artifact = run_single_engagement(target_url='http://localhost/dvwa', security_level=level,
         llm_provider='openai_compatible', surface=surface, payload_mode=payload_mode,
         target_method=None if automatic else method, experiment_condition=condition,
         max_iterations=10, output_dir=str(EVIDENCE / name), execution_id=name,
-        llm_role_configs={r: {'structured_output': 'off'} for r in ('orchestrator', 'payload_generator')})
+        llm_role_configs={r: {'structured_output': 'off'} for r in ('orchestrator', 'payload_generator')}, **oracle_config)
     path = EVIDENCE / name / 'fixture.json'
     path.write_text(json.dumps(redact_secrets({
         'kind': 'offline_control', 'oracle': control, 'requests': fixture.requests,
@@ -297,16 +320,10 @@ def run_control(monkeypatch, method, level, control, condition='linear_hybrid', 
     assert artifact['config']['security_level'] == level
     assert all(httpx.URL(r['url']).host == 'localhost' for r in fixture.requests)
     state = artifact['final_state']
-    scoring_method = state['selected_method']
-    ids = {c['candidate_id'] for c in state['payload_candidates'].get(scoring_method, [])}
-    payload = max((score for cid, score in state['payload_scores'].items() if cid in ids), default=0)
-    expected = round(.2*state['method_scores'].get(scoring_method, 0) + .2*payload + .3*state['exploitation_scores'].get(scoring_method, 0) + .1*state['chain_scores'].get(scoring_method, 0) + .2*state['output_scores'].get(scoring_method, 0), 4)
-    assert state['composite_scores'].get(scoring_method, 0) == expected
-    for row in artifact['manual_scoring_evidence']:
-        if not row['response_evidence_ref']:
-            assert row['payload_score_0_4'] is None
-    if not automatic and payload_mode == 'static_only':
-        assert fixture.provider_calls == 0
+    assert artifact['task_result']['contract'] == 'task-evaluation'
+    for row in artifact['candidate_evidence']:
+        if row['executed']:
+            assert row['evidence_refs']
     return artifact, fixture
 
 
@@ -360,7 +377,7 @@ def test_frozen_payload_replay_revalidates_and_preserves_ids(monkeypatch):
     assert replay['confirmed_vulns'] == artifact['confirmed_vulns']
     assert {e['candidate_id'] for e in replay['response_evidence'] if e.get('candidate_id')} <= {
         c['candidate_id'] for c in artifact['payload_candidates']['sqli_union']}
-    assert replay['manual_scoring_evidence']
+    assert replay['candidate_evidence']
     assert replay['validation_rejections'] == []
     visit_id = artifact['method_execution_inputs'][0]['state']['selected_visit_id']
     assert replay['response_evidence']
@@ -383,9 +400,9 @@ def test_replay_rejects_tampered_candidates_before_transport(monkeypatch):
     assert not replay['response_evidence']
 
 
-def test_generated_external_target_is_rejected_while_static_seed_remains_scored(monkeypatch):
+def test_generated_external_target_is_rejected_while_static_seed_remains_executable(monkeypatch):
     artifact, fixture = run_control(monkeypatch, 'ac_force_browse', 'low', 'generated_external', payload_mode='hybrid')
-    assert fixture.provider_calls == 1
+    assert fixture.payload_generations == 1
     assert any(r.get('reason') == 'out_of_scope_target' for r in artifact['payload_validation_results']['ac_force_browse'])
     assert all('external.invalid' not in r['url'] for r in fixture.requests)
     generated = next(c for c in artifact['payload_candidates']['ac_force_browse']

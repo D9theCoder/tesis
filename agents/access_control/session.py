@@ -12,7 +12,10 @@ def open_access_control_session(state: dict, method: str, security_level: str):
     """Use a route-bound source identity or the fixture's documented non-admin."""
     target = str(state.get("target_url") or "")
     route = state.get("active_chain_route") or {}
-    if route.get("target_agent") == method and route.get("source") == "authenticated_session":
+    if route.get("target_agent") != method:
+        source = (state.get("discovery_sources") or {}).get(method) or {}
+        route = {**source, "target_agent": method}
+    if route.get("target_agent") == method and route.get("source") in {"authenticated_session", "brute_force_confirmed"}:
         source_ids = set(route.get("source_evidence_ids", []))
         source_rows = {row.get("evidence_id"): row for row in state.get("response_evidence", [])
             if isinstance(row, dict) and row.get("agent_id", "").startswith("bf_")}
@@ -23,6 +26,9 @@ def open_access_control_session(state: dict, method: str, security_level: str):
             and source_rows.get(credential.get("source_evidence_id"), {}).get("candidate_id") == credential.get("source_candidate_id")
             and credential.get("username") and credential["username"].lower() != "admin"
             and credential.get("password")
+            and credential.get("representation") == "plaintext"
+            and source_rows.get(credential.get("source_evidence_id"), {}).get("response_sha256")
+            and source_rows.get(credential.get("source_evidence_id"), {}).get("verification_status") == "confirmed"
             and source_rows.get(credential.get("source_evidence_id"), {}).get("visit_id") == credential.get("source_visit_id")]
         if not bound:
             raise ValueError("No route-bound authenticated-session material is available")

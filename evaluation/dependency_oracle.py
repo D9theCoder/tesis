@@ -8,7 +8,8 @@ from hashlib import sha256
 from agents.brute_force.bf_dictionary_agent import _parse_credential
 from evaluation.permission_oracle import _request, _request_descriptor
 from evaluation.scoring_evidence import (
-    candidate_base,
+    candidate_verified,
+    resolve_pointer,
     evidence_hash,
     oracle_confirmed,
     validate_sources,
@@ -154,19 +155,17 @@ def collect_dependency_oracles(artifact: dict, raw_state: dict) -> dict:
         if permission_source["origin"] != "operator_fixture" and artifact.get("validation_scope") != "offline_synthetic_fixture":
             raise ValueError("Live dependency collection requires an operator permission protocol")
 
-    from evaluation.thesis_scoring import _resolve
-
     result = deepcopy(artifact)
     raw_method_state = raw_state
     pending_sources = []
     existing_ids = {source["source_id"] for source in sources}
     existing_indices = {source["source_id"]: i for i, source in enumerate(sources)}
     for route in result["final_state"].get("chain_history", []):
-        if route.get("status") != "completed":
+        if route.get("status") not in {"completed", "executed", "unverified"}:
             continue
         source_refs, destination_refs = route.get("source_evidence_refs", []), route.get("destination_evidence_refs", [])
-        source_rows = [_resolve(result, ref) for ref in source_refs]
-        destination_rows = [_resolve(result, ref) for ref in destination_refs]
+        source_rows = [resolve_pointer(result, ref) for ref in source_refs]
+        destination_rows = [resolve_pointer(result, ref) for ref in destination_refs]
         for consumption in route.get("consumption", []):
             source_id = f"{protocol_source['source_id']}:{route['route_id']}:{consumption.get('source_evidence_id')}:{consumption.get('destination_evidence_id')}"
             if source_id in existing_ids:
@@ -204,8 +203,8 @@ def collect_dependency_oracles(artifact: dict, raw_state: dict) -> dict:
                 continue
             if (destination.get("consumed_source_evidence_id") != source.get("evidence_id")
                     or not oracle_confirmed(result, destination)
-                    or candidate_base(result, source.get("candidate_id"), source.get("agent_id"), source_refs) != 3
-                    or candidate_base(result, destination.get("candidate_id"), destination.get("agent_id"), destination_refs) != 3):
+                    or not candidate_verified(result, source.get("candidate_id"), source.get("agent_id"), source_refs)
+                    or not candidate_verified(result, destination.get("candidate_id"), destination.get("agent_id"), destination_refs)):
                 document["reason"] = "independent_candidate_outcome_unavailable"
                 continue
             source_candidate = _candidate(raw_method_state, source["agent_id"], source["candidate_id"])

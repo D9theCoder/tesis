@@ -97,11 +97,15 @@ def _request_structure(response: Any) -> dict[str, Any]:
 
 
 def _response_receipt(response: Any) -> dict:
+    from foundation.http_client import response_resource_receipt
+    receipt = response_resource_receipt()
+    timestamp = getattr(response, "timestamp", None) if response is not None else None
+    if isinstance(timestamp, str):
+        receipt = {"timestamp": timestamp, "resource_snapshot": getattr(response, "resource_snapshot", None)}
     if response is None:
-        return {"request_structure": _request_structure(response)}
+        return {**receipt, "request_structure": _request_structure(response)}
     body = str(getattr(response, "text", ""))
-    # ponytail: bounded excerpt; retain the full-body hash and add matched snippets if 8 KiB falls short.
-    return {"response_sha256": sha256(body.encode()).hexdigest(),
+    return {**receipt, "response_sha256": sha256(body.encode()).hexdigest(),
         "response_excerpt": body[:8192], "response_truncated": len(body) > 8192,
         "request_structure": _request_structure(response)}
 
@@ -129,7 +133,7 @@ def probe_event(
         "endpoint": endpoint,
         "status_code": status_code,
         "signal_detected": signal_detected,
-        "verified_grade": 1 if signal_detected else 0,
+        "verification_status": "prerequisite_signal" if signal_detected else "not_confirmed",
         "verification_reason": "probe_signal" if signal_detected else "probe_signal_absent",
         **_response_receipt(response),
     }
@@ -179,7 +183,7 @@ def exploit_event(
         "status_code": status_code,
         "success": success,
         "signal_detected": success,
-        "verified_grade": 0,
+        "verification_status": "not_confirmed",
         "verification_reason": "no_verified_exploit_signal",
         **_response_receipt(response),
     }
@@ -197,26 +201,4 @@ def exploit_event(
         "event": "agent.exploit.sent",
         "status": "ok" if success else "failed",
         "payload": event_payload,
-    }
-
-
-def score_event(
-    agent_id: str,
-    score: int,
-    confirmed: list[str],
-    outcomes: list[str],
-) -> dict[str, Any]:
-    """Return a telemetry event summarizing the agent's final score."""
-    if not isinstance(score, int) or not (0 <= score <= 4):
-        raise ValueError(f"score must be an int between 0 and 4, got {score!r}")
-    return {
-        "node": agent_id,
-        "event": "agent.score.final",
-        "status": "ok",
-        "payload": {
-            "agent_id": agent_id,
-            "score": score,
-            "confirmed_vulns": confirmed,
-            "achieved_outcomes": outcomes,
-        },
     }

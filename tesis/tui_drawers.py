@@ -558,33 +558,10 @@ class TraceDrawer(BaseDrawer):
                 pass
 
 
-_TRIAGE_SCORE_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("method", ("method_score",)),
-    ("exploitation", ("exploitation_score", "exploitation")),
-    ("chain", ("chain_score", "chain")),
-    ("output", ("output_score", "output")),
-    ("composite", ("composite_score", "composite")),
-)
 
 
-def _nested_scores(raw: dict) -> dict:
-    scores = raw.get("scores")
-    return scores if isinstance(scores, dict) else {}
 
 
-def _score_text(raw: dict, *keys: str) -> str:
-    """Return the first present score or ``—``; values are never synthesized."""
-    nested = _nested_scores(raw)
-    for key in keys:
-        for source in (raw, nested):
-            value = source.get(key)
-            if isinstance(value, bool):
-                continue
-            if isinstance(value, (int, float)):
-                return str(value)
-            if isinstance(value, str) and value.strip():
-                return value.strip()[:80]
-    return "—"
 
 
 def _joined(values: Any) -> str:
@@ -604,11 +581,6 @@ def _count_text(raw: dict, *keys: str) -> str:
     return "—"
 
 
-def _payload_text(raw: dict) -> str:
-    scores = raw.get("payload_scores")
-    if not isinstance(scores, dict) or not scores:
-        return "—"
-    return ", ".join(f"{key}={value}" for key, value in list(scores.items())[:6])[:200]
 
 
 def _readiness_text(raw: dict) -> str:
@@ -666,7 +638,7 @@ class ResultsDrawer(BaseDrawer):
     """Triage-only view over saved artifacts.
 
     Scans lazily (``retain_raw=False``); Enter loads exactly one artifact and
-    renders redacted triage fields. Missing score values render as ``—`` and
+    renders redacted triage fields. Missing task values render as ``—`` and
     are never synthesized. Deep JSON, AKG graphs, charts, and run comparison
     stay in the web companion.
     """
@@ -883,9 +855,9 @@ class ResultsDrawer(BaseDrawer):
             self.query_one("#results-active-filters", Static).update(
                 " · ".join(f"{key}={value}" for key, value in self._filters.items() if value) or "No filters")
             summary = (
-                f"{len(visible)}/{len(self._items)} artifacts match filters — scores missing render as —"
+                f"{len(visible)}/{len(self._items)} artifacts match filters — unavailable assessments render as —"
                 if len(visible) != len(self._items)
-                else f"{len(self._items)} artifacts — scores missing render as —"
+                else f"{len(self._items)} artifacts — unavailable assessments render as —"
             )
             self.query_one("#results-summary", Static).update(summary)
         except Exception:
@@ -975,14 +947,10 @@ class ResultsDrawer(BaseDrawer):
              _readiness_text(raw)),
             ("selected / viable method",
              f"{safe(first('selected_method'))} / {_joined(raw.get('viable_methods'))}"),
-            ("method score", _score_text(raw, "method_score")),
-            ("payload scores", _payload_text(raw)),
-            ("exploitation / chain / output / composite",
-             " / ".join(_score_text(raw, *keys)
-                        for name, keys in _TRIAGE_SCORE_FIELDS if name != "method")),
-            ("composite status", first("composite_score_status") or "historical/provisional"),
-            ("thesis scoring", f"{safe(first('scoring_mode'))} / {safe(first('thesis_scoring_status'))}"),
-            ("final payload / composite", f"{safe(first('Spayload_final'))} / {safe(first('Srun_final'))}"),
+            ('task outcome / attribution / qualified', _task_result_text(raw)),
+            ('chain completion / transitions', _task_chain_text(raw)),
+            ('elapsed / cost / tokens / requests', _task_resource_text(raw)),
+            ('assessment', (raw.get('task_result') or {}).get('validity') if isinstance(raw.get('task_result'), dict) else 'historical read-only'),
             ("confirmed vulns / outcomes",
              f"{_joined(raw.get('confirmed_vulns'))} / {_joined(raw.get('achieved_outcomes'))}"),
             ("verifier decision", first("verifier_decision")),
@@ -1072,9 +1040,9 @@ class ResultsDrawer(BaseDrawer):
             self._set_status("Select a run and press Enter before reviewing")
             return
         raw = self._load_artifact(self._selected_item)
-        path = Path(raw['source_path']) if raw.get('artifact_type') == 'thesis_score_receipt' and raw.get('source_path') else self._selected_path
+        path = Path(raw['source']) if raw.get('contract') == 'task-assessment-receipt' and raw.get('source') else self._selected_path
         self.app.push_screen(ReviewDrawer(path, receipt_path=(
-            self._selected_path if raw.get('artifact_type') == 'thesis_score_receipt' else None)))
+            self._selected_path if raw.get('contract') == 'task-assessment-receipt' else None)))
 
     def _set_status(self, text: str) -> None:
         try:
@@ -1088,17 +1056,10 @@ class ResultsDrawer(BaseDrawer):
         self._scan_generation += 1
 
 
-class GradeRow(ControlRow):
-    BINDINGS = [Binding(f"alt+{grade}", f"grade({grade})", str(grade), show=False) for grade in range(5)]
-
-    def action_grade(self, grade: int) -> None:
-        self.control_widget.value = grade
-        self.refresh_value()
 
 
 class ReviewDrawer(BaseDrawer):
-    """One saved execution, independent review workflows; all disk/model work off-thread."""
-
+    """Focused source-bound attribution review; browsing does not create receipts."""
     class Loaded(Message):
         def __init__(self, queue, decisions, result):
             super().__init__()
@@ -1111,54 +1072,66 @@ class ReviewDrawer(BaseDrawer):
 
     def __init__(self, source: Path, *, receipt_path: Path | None = None) -> None:
         super().__init__()
-        self.source = Path(source)
-        self.receipt_path = receipt_path
-        self.output_dir = receipt_path.parent if receipt_path is not None else None
-        self.queue = None
-        self.result = None
-        self.decisions = []
-        self._tesis_closing = False
-        self._review_busy = False
-        self._candidate_drafts: dict[str, tuple[Any, str, str]] = {}
-        self._active_candidate: str | None = None
-        self._candidate_detail = False
+        self.source, self.receipt_path = Path(source), receipt_path
+        self.output_dir = receipt_path.parent if receipt_path else None
+        self.queue, self.result, self.decisions = None, None, []
+        self._review_busy, self._tesis_closing = False, False
 
     def compose(self) -> ComposeResult:
-        yield Label("Payload evidence review (Esc to close)")
-        with VerticalScroll(classes="drawer-body"):
-            yield Static("Loading frozen evidence…", id="review-status", markup=False)
-            yield ChoiceSelect([], prompt="Candidate", id="review-candidate", classes="row-value-storage")
-            yield PaletteInput(placeholder="Search candidates", id="review-query", list_selector="#review-candidates")
-            yield OptionList(id="review-candidates")
-            with Vertical(id="review-candidate-detail"):
-                yield Static("", id="review-identity", markup=False)
-                yield Static("", id="review-evidence", markup=False)
-                yield GradeRow("Grade (Alt+0-4 while this row is focused)", ChoiceSelect([(str(i), i) for i in range(5)], prompt="Human grade 0-4", id="review-score"))
-                yield Input(placeholder="Reviewer ID", id="review-reviewer")
-                yield Input(placeholder="Reason supported by the evidence", id="review-reason")
-                yield Button("Save / Next pending", id="review-save", disabled=True)
-            yield Button("Run configured AI evaluator", id="review-ai", disabled=True)
+        yield Label('Focused attribution review (Esc to close)')
+        with VerticalScroll(classes='drawer-body'):
+            yield Static('Loading saved evidence…', id='review-status', markup=False)
+            yield Static('', id='review-identity', markup=False)
+            yield Static('', id='review-evidence', markup=False)
+            yield ControlRow('Verdict', ChoiceSelect([('Supported', 'supported'), ('Rejected', 'rejected'), ('Unresolved', 'unresolved')], prompt='Attribution verdict', id='review-verdict'))
+            yield Input(placeholder='Reviewer ID', id='review-reviewer')
+            yield Input(placeholder='Reason grounded in the first successful path', id='review-reason')
+            yield Button('Save focused verdict', id='review-save', disabled=True)
+            yield Button('Run configured AI reviewer', id='review-ai', disabled=True)
 
     def on_mount(self) -> None:
         self.load_review()
 
     def load_review(self) -> None:
         self._review_busy = True
-        Thread(target=self._load_review, name="tesis-review-load", daemon=True).start()
+        Thread(target=self._load_review, name='tesis-review-load', daemon=True).start()
 
     def _load_review(self) -> None:
-        from evaluation.thesis_scoring import review_queue, finalize_reviews, load_review_decisions
+        from copy import deepcopy
+        from core.evaluation_contracts import TASK_CONTRACT, qualified_success
+        from evaluation.thesis_scoring import review_queue, load_review_decisions
         try:
+            artifact = json.loads(self.source.read_bytes())
+            recorded = artifact.get('task_result') or (artifact.get('final_state') or {}).get('task_result')
+            if not isinstance(recorded, dict) or recorded.get('contract') != TASK_CONTRACT:
+                raise ValueError('Historical grading artifacts remain read-only')
             queue = review_queue(self.source)
-            decisions = load_review_decisions(self.source, queue=queue, receipt_path=self.receipt_path)
-            result = finalize_reviews(self.source, decisions, output_dir=self.output_dir)
-            self.post_message(self.Loaded(queue, decisions, result))
+            decisions = load_review_decisions(self.source, queue=queue, receipt_path=self.receipt_path, output_dir=self.output_dir)
+            task = deepcopy(queue['task_result'])
+            if decisions:
+                decision = decisions[0]
+                task.update(attribution=decision['verdict'], attribution_reason=decision['reason'],
+                            qualified_success=qualified_success(task['outcome_success'], decision['verdict']))
+            self.post_message(self.Loaded(queue, decisions, {'task_result': task,
+                'status': 'pending' if task['qualified_success'] is None else 'complete'}))
         except Exception as exc:
-            self.post_message(self.Failed(f"Review unavailable: {type(exc).__name__}: {exc}"))
+            self.post_message(self.Failed(f'Review unavailable: {type(exc).__name__}: {exc}'))
 
     @on(Loaded)
     def review_loaded(self, event: Loaded) -> None:
-        self._loaded(event.queue, event.decisions, event.result)
+        if self._tesis_closing:
+            return
+        self._review_busy = False
+        self.queue, self.decisions, self.result = event.queue, event.decisions, event.result
+        result = event.result['task_result']
+        self.query_one('#review-identity', Static).update(
+            f"{event.queue['execution_id']}\nOutcome: {result['outcome_success']} · Attribution: {result['attribution']} · Qualified: {result['qualified_success']}\nSource SHA-256: {event.queue['source_sha256']}")
+        context = event.queue.get('review_context') or {}
+        self.query_one('#review-evidence', Static).update(str(redact_secrets(json.dumps(context.get('evidence') or event.queue['evidence_refs'], indent=2))))
+        allowed = event.queue['review_required'] and not event.decisions
+        self.query_one('#review-save', Button).disabled = not allowed
+        self.query_one('#review-ai', Button).disabled = not allowed
+        self._status('Focused verdict pending' if allowed else 'Saved result; no further review required')
 
     @on(Failed)
     def review_failed(self, event: Failed) -> None:
@@ -1167,169 +1140,50 @@ class ReviewDrawer(BaseDrawer):
 
     def _status(self, text: str) -> None:
         if not self._tesis_closing:
-            self.query_one("#review-status", Static).update(str(redact_secrets(text)))
+            self.query_one('#review-status', Static).update(str(redact_secrets(text)))
 
-    def _loaded(self, queue, decisions, result) -> None:
-        if self._tesis_closing:
+    @on(Button.Pressed, '#review-save')
+    def submit_verdict(self) -> None:
+        if self.queue is None or self._review_busy:
             return
-        self._review_busy = False
-        self.queue, self.decisions, self.result = queue, decisions, result
-        pending = [r for r in queue['candidates'] if r['status'] == 'pending_review']
-        select = self.query_one("#review-candidate", Select)
-        select.set_options([(f"{r['candidate_id']} · ceiling {r['proof_ceiling']}", r['candidate_id']) for r in pending])
-        current = self._active_candidate
-        candidate_ids = [row['candidate_id'] for row in pending]
-        mode = 'ai' if queue['selection'] == 'ai' else 'human'
-        grades = {grade['candidate_id']: grade.get('score') for grade in
-                  result['workflows'].get(mode, {}).get('candidate_grades', [])}
-        pending_ids = [cid for cid in candidate_ids if grades.get(cid) is None]
-        reviewed = {cid for cid, score in grades.items() if score is not None}
-        if current in reviewed:
-            self._active_candidate = None
-            self._candidate_drafts.pop(current, None)
-        select.value = current if current in pending_ids else pending_ids[0] if pending_ids else candidate_ids[0] if candidate_ids else Select.NULL
-        self._candidate_drafts = {cid: draft for cid, draft in self._candidate_drafts.items() if cid in candidate_ids}
-        self.filter_candidates()
-        self.query_one("#review-candidate-detail").display = self._candidate_detail and bool(pending)
-        self.query_one("#review-save", Button).disabled = queue['selection'] == 'ai' or not pending
-        self.query_one("#review-ai", Button).disabled = queue['selection'] == 'human' or not queue['evaluator'] or not pending
-        self._status("\n".join([f"Selection: {queue['selection']} · {queue['rubric_version']} · source SHA256: {queue['source_sha256']}",
-            f"Evidence pending: {queue['component_pending_reasons']}",
-            *[f"{mode}: {info['status']} · Spayload={info['Spayload_final']} · Srun={info['Srun_final']} · {info['reason'] or ''}"
-                for mode, info in result['workflows'].items()]]))
-        self.show_candidate()
-        if not pending_ids:
-            self._candidate_detail = False
-            self.query_one("#review-candidate-detail").display = False
-            self.query_one("#review-candidates").display = True
-            self.query_one("#review-query").display = True
-        elif self._candidate_detail:
-            self.query_one(GradeRow).focus()
-
-    @on(Input.Changed, "#review-query")
-    def filter_candidates(self) -> None:
-        options = self.query_one("#review-candidates", OptionList)
-        selected = options.get_option_at_index(options.highlighted).id if options.highlighted is not None else self._active_candidate
-        options.clear_options()
-        if not self.queue:
+        verdict = self.query_one('#review-verdict', Select).value
+        reviewer = self.query_one('#review-reviewer', Input).value.strip()
+        reason = self.query_one('#review-reason', Input).value.strip()
+        if verdict is Select.NULL or not reviewer or not reason:
+            self._status('Choose a verdict and supply a reviewer ID and evidence-grounded reason')
             return
-        query = self.query_one("#review-query", Input).value.casefold().strip()
-        rows = [row for row in self.queue['candidates'] if row['status'] == 'pending_review'
-                and query in str(row['candidate_id']).casefold()]
-        for row in rows:
-            options.add_option(Option(f"{row['candidate_id']} · ceiling {row['proof_ceiling']}", id=row['candidate_id']))
-        ids = [row['candidate_id'] for row in rows]
-        options.highlighted = ids.index(selected) if selected in ids else 0 if ids else None
-
-    @on(Input.Submitted, "#review-query")
-    @on(OptionList.OptionSelected, "#review-candidates")
-    def open_candidate(self) -> None:
-        options = self.query_one("#review-candidates", OptionList)
-        if options.highlighted is None:
-            return
-        cid = options.get_option_at_index(options.highlighted).id
-        self.query_one("#review-candidate", Select).value = cid
-        self._candidate_detail = True
-        self.query_one("#review-candidate-detail").display = True
-        self.query_one("#review-candidates").display = False
-        self.query_one("#review-query").display = False
-        self.show_candidate()
-        self.query_one(GradeRow).focus()
-
-    def action_back(self) -> None:
-        if self._review_busy:
-            self._status("Review work is running. Wait for completion before leaving.")
-            return
-        if self._candidate_detail:
-            self._candidate_detail = False
-            self.query_one("#review-candidate-detail").display = False
-            self.query_one("#review-candidates").display = True
-            self.query_one("#review-query").display = True
-            self.query_one("#review-query", Input).focus()
-            return
-        super().action_back()
-
-    def prepare_navigation(self) -> bool:
-        if self._review_busy or self._candidate_drafts or self.query_one("#review-reason", Input).value or self.query_one("#review-score", Select).value is not Select.NULL:
-            self._status("Save the candidate decision or explicitly close Review before changing workspace.")
-            return False
-        return True
-
-    @on(Select.Changed, "#review-candidate")
-    def show_candidate(self) -> None:
-        if not self.queue:
-            return
-        cid = self.query_one("#review-candidate", Select).value
-        row = next((r for r in self.queue['candidates'] if r['candidate_id'] == cid), None)
-        if row:
-            if cid != self._active_candidate:
-                if self._active_candidate:
-                    self._candidate_drafts[self._active_candidate] = (
-                        self.query_one("#review-score", Select).value,
-                        self.query_one("#review-reviewer", Input).value,
-                        self.query_one("#review-reason", Input).value)
-                self._active_candidate = str(cid)
-                grade, reviewer, reason = self._candidate_drafts.get(str(cid), (Select.NULL, "", ""))
-                self.query_one("#review-score", Select).value = grade
-                self.query_one("#review-reviewer", Input).value = reviewer
-                self.query_one("#review-reason", Input).value = reason
-            self.query_one("#review-identity", Static).update(f"Candidate {cid} · proof ceiling {row['proof_ceiling']}")
-            evidence = {k: row[k] for k in ('candidate', 'proof_ceiling', 'evidence_refs', 'evidence')}
-            self.query_one("#review-evidence", Static).update(json.dumps(redact_secrets(evidence), indent=2)[:20000])
-
-    @on(Button.Pressed, "#review-save")
-    def submit_grade(self) -> None:
-        if not self.queue or self.queue['selection'] == 'ai':
-            return
-        from datetime import datetime, timezone
-        from uuid import uuid4
-        cid = self.query_one("#review-candidate", Select).value
-        row = next((r for r in self.queue['candidates'] if r['candidate_id'] == cid), None)
-        grade = self.query_one("#review-score", Select).value
-        if row is None or grade is Select.NULL:
-            self._status("Choose a candidate and grade")
-            return
-        previous = next((d for d in reversed(self.decisions) if d['candidate_id'] == cid and d['scoring_mode'] == 'human'), None)
-        decision = {'decision_id': str(uuid4()), 'run_id': self.queue['run_id'],
-            'source_sha256': self.queue['source_sha256'], 'rubric_version': self.queue['rubric_version'],
-            'scoring_mode': 'human', 'candidate_id': cid, 'score': grade,
-            'reviewer_id': self.query_one("#review-reviewer", Input).value,
-            'reason': self.query_one("#review-reason", Input).value, 'review_version': 'manual-assessment',
-            'timestamp': datetime.now(timezone.utc).isoformat(), 'evidence_refs': row['evidence_refs']}
-        if previous:
-            decision['supersedes'] = previous['decision_id']
+        decision = focused_review_decision(self.queue, verdict, reviewer, reason)
         self.save_review([decision])
 
-    @on(Button.Pressed, "#review-ai")
-    def run_evaluator(self) -> None:
-        if self.queue and self.queue['selection'] in {'ai', 'both'}:
-            self.save_review([], evaluate=True)
+    @on(Button.Pressed, '#review-ai')
+    def evaluate_review(self) -> None:
+        self.save_review([], evaluate=True)
 
     def save_review(self, additions, evaluate=False) -> None:
-        if self._review_busy:
-            self._status("Review work is still running")
+        if self._review_busy or self.queue is None or not self.queue['review_required'] or self.decisions:
+            self._status('No unresolved first-path attribution requires review')
             return
         self._review_busy = True
-        Thread(target=self._save_review, args=(additions, evaluate), name="tesis-review-save", daemon=True).start()
+        Thread(target=self._save_review, args=(additions, evaluate), name='tesis-review-save', daemon=True).start()
 
     def _save_review(self, additions, evaluate=False) -> None:
-        from evaluation.thesis_scoring import (
-            evaluate_queue, review_queue, finalize_reviews, load_review_decisions,
-            append_evaluator_decisions, save_evaluator_telemetry,
-        )
+        from evaluation.thesis_scoring import evaluate_queue, review_queue, finalize_reviews, load_review_decisions, merge_review_decisions, save_evaluator_telemetry
         try:
             queue = review_queue(self.source)
-            decisions = load_review_decisions(self.source, queue=queue, receipt_path=self.receipt_path)
+            decisions = load_review_decisions(self.source, queue=queue, receipt_path=self.receipt_path, output_dir=self.output_dir)
             if evaluate:
+                from evaluation.telemetry import reviewer_transport, attach_review_resources
                 config = load_and_resolve_config(config_path=str(tui_state.CONFIG_PATH), cli_args={})
-                judged = evaluate_queue(queue, config.scoring_evaluator)
+                invoke, resources = reviewer_transport(config.scoring_evaluator)
+                judged = evaluate_queue(queue, config.scoring_evaluator, invoke=invoke)
+                attach_review_resources(judged, resources)
                 save_evaluator_telemetry(self.source, judged, output_dir=self.output_dir)
-                decisions = append_evaluator_decisions(decisions, judged['decisions'], queue=queue)
-            updated = decisions + additions
+                additions = judged['decisions']
+            updated = merge_review_decisions(decisions, additions)
             result = finalize_reviews(self.source, updated, output_dir=self.output_dir)
             self.post_message(self.Loaded(queue, updated, result))
         except Exception as exc:
-            self.post_message(self.Failed(f"Grade not saved: {type(exc).__name__}: {exc}"))
+            self.post_message(self.Failed(f'Verdict not saved: {type(exc).__name__}: {exc}'))
 
     def prepare_shutdown(self) -> None:
         self._tesis_closing = True
@@ -1681,3 +1535,39 @@ class AboutDrawer(BaseDrawer):
             )
         except Exception:
             pass
+
+
+def _task_result_text(raw):
+    result = raw.get('task_result') or (raw.get('final_state') or {}).get('task_result')
+    if not isinstance(result, dict):
+        return 'historical read-only'
+    return ' / '.join('—' if result.get(name) is None else str(result[name]) for name in ('outcome_success', 'attribution', 'qualified_success'))
+
+
+def _task_chain_text(raw):
+    result = raw.get('task_result') or (raw.get('final_state') or {}).get('task_result') or {}
+    chain = result.get('chain') or {} if isinstance(result, dict) else {}
+    return f"{chain.get('status', 'unavailable')} / {chain.get('verified_transition_count', '—')}"
+
+
+def _task_resource_text(raw):
+    resource = (raw.get('resources') or {}).get('experiment') or {}
+    def value(name):
+        reading = resource.get(name) or {}
+        return '—' if reading.get('value') is None else str(reading['value'])
+    cost = resource.get('cost') or {}
+    money = f"{value('cost')} {cost.get('currency') or ''} ({cost.get('accounting_basis') or 'unspecified'})"
+    return f"{value('elapsed_seconds')} s / {money} / {value('total_tokens')} tokens / {value('target_requests')} target + {value('provider_requests')} API"
+
+
+def focused_review_decision(queue, verdict, reviewer, reason):
+    from datetime import datetime, timezone
+    from uuid import uuid4
+    from core.scoring_contracts import ARTIFACT_JUDGE
+    if not queue.get('review_required') or verdict not in {'supported', 'rejected', 'unresolved'} or not reviewer.strip() or not reason.strip():
+        raise ValueError('focused verdict requires unresolved successful-path evidence, reviewer and reason')
+    return {'decision_id': str(uuid4()), 'run_id': queue['run_id'], 'execution_id': queue['execution_id'],
+            'source_sha256': queue['source_sha256'], 'binding_sha256': queue['epoch_binding']['binding_sha256'],
+            'reviewer_id': reviewer.strip(), 'review_version': ARTIFACT_JUDGE,
+            'timestamp': datetime.now(timezone.utc).isoformat(), 'verdict': verdict,
+            'reason': reason.strip(), 'evidence_refs': list(queue['evidence_refs'])}

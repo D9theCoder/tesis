@@ -506,9 +506,9 @@ PAYLOAD_MODE = _field(
     ),
 )
 SCORING_MODE = _field(
-    "scoring_mode", label="Payload review: human / AI / both",
+    "scoring_mode", label="Attribution review: human / AI",
     category=FieldCategory.RUN.value, value_type=str, kind="select",
-    choices=("human", "ai", "both"), default="human", forms=_COMMON_FORMS,
+    choices=("human", "ai"), default="human", forms=_COMMON_FORMS,
     normalize="lower",
 )
 EXPERIMENT_CONDITION = _field(

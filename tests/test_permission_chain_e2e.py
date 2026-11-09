@@ -8,8 +8,8 @@ an anonymous or wrong-role control unexpectedly sees protected data; control
 secrets leak; a disabled protocol performs HTTP; source credentials are copied
 without their candidate evidence ID; a destination uses different material;
 source and destination candidates, visits, response hashes, timestamps, or AKG
-route do not bind; a negative dependency control is missing; Human, AI, output,
-and automatic scores are merged. These are offline E2E controls, not live DVWA
+route do not bind; a negative dependency control is missing; saved interpretation
+overwrites independent execution proof. These are offline E2E controls, not live DVWA
 acceptance.
 """
 from copy import deepcopy
@@ -19,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+pytestmark = pytest.mark.e2e
 
 from evaluation.scoring_evidence import (
     evidence_hash,
@@ -153,7 +154,7 @@ def chain_artifact():
         "status_code": 200, "response_sha256": "a" * 64,
         "timestamp": "2026-10-10T22:00:00+00:00", "principal_id": "gordonb",
         "session_fingerprint": "b" * 64, "initial_session_fingerprint": "c" * 64,
-        "verification_reason": "verified_login", "verified_grade": 3, "success": True,
+        "verification_reason": "verified_login", "success": True,
     }
     dest = {
         "agent_id": "ac_idor", "candidate_id": dest_candidate["candidate_id"],
@@ -163,7 +164,7 @@ def chain_artifact():
         "timestamp": "2026-10-10T22:00:10+00:00", "principal_id": "gordonb",
         "session_fingerprint": "e" * 64, "initial_session_fingerprint": "f" * 64,
         "object_id": "dvwa-user:1", "action": "read", "signal_detected": True,
-        "verified_grade": 2, "verification_reason": "visibility_without_permission_oracle",
+        "verification_reason": "visibility_without_permission_oracle",
         "consumed_source_evidence_id": "response:0",
     }
     route = {
@@ -186,7 +187,7 @@ def chain_artifact():
         "run_id": "run:chain", "execution_id": "execution:chain",
         "selected_method": "ac_idor", "fixture_id": FIXTURE, "protocol_version": PROTOCOL,
         "config": {"target_url": TARGET, "fixture_id": FIXTURE, "protocol_version": PROTOCOL,
-            "security_level": "low", "scoring_rubric_version": "thesis-scoring",
+            "security_level": "low", "evaluation_contract": "task-evaluation",
             "scoring_oracles": [permission_protocol(), session_protocol(), dependency_protocol()]},
         "final_state": {
             "response_evidence": [source, dest],
@@ -206,7 +207,7 @@ def chain_artifact():
                     "source": "method_agent_evidence"},
             ],
             "chain_history": [route], "weak_chain_opportunities": [],
-            "scoring_decisions": [], "confirmed_vulns": ["bf_dictionary_confirmed", "ac_idor_confirmed"],
+            "confirmed_vulns": ["bf_dictionary_confirmed", "ac_idor_confirmed"],
             "achieved_outcomes": ["authenticated_session"],
         },
     }
@@ -376,7 +377,7 @@ def _negative_permission_collect(monkeypatch, session_type):
     monkeypatch.setattr("foundation.session_manager.DVWASession", session_type)
     artifact, _, _, _, row, _ = chain_artifact()
     row.update(object_id="dvwa-user:1", action="read", signal_detected=False,
-               verified_grade=0, success=True,
+               success=True,
                verification_reason="no_verified_exploit_signal")
     artifact["final_state"]["verifier_history"][1]["decision"] = "not_confirmed"
     raw = {

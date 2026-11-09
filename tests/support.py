@@ -66,6 +66,40 @@ def ready_state(method: str | None = None, *, level: str = "low") -> dict:
 
 
 
+def measured_session_state(state, method, session, store):
+    """Bind a fixture's known upstream measurement to its privately stored session."""
+    from copy import deepcopy
+    from foundation import discovery
+    from foundation.preconditions import make_observation_fact, observation_update, precondition_keys_for_method
+    from foundation.session_manager import session_fingerprint
+
+    result = deepcopy(state)
+    basis = discovery._context_basis(result, method)
+    context = {**basis, 'basis_sha256': discovery._hash(basis),
+               'principal_id': session._principal_id, 'session_fingerprint': session_fingerprint(session)}
+    context['context_id'] = 'context:' + discovery._hash(context)
+    context['session_handle'] = store.remember(result, session)
+    result['discovery_policy'] = discovery.DISCOVERY_POLICY
+    result['discovery_contexts'] = {**result.get('discovery_contexts', {}), method: context}
+    result['method_principals'] = {**result.get('method_principals', {}), method: context['principal_id']}
+    result['method_session_fingerprints'] = {
+        **result.get('method_session_fingerprints', {}), method: context['session_fingerprint']}
+    reference = f'fixture:measurement:{method}'
+    facts = [make_observation_fact(key, True, source='fixture_upstream_measurement',
+        method=method, context_id=context['context_id'], fixture_id=result.get('fixture_id'),
+        protocol_version=result.get('protocol_version'), security_level=result['security_level'],
+        principal_id=context['principal_id'], session_fingerprint=context['session_fingerprint'],
+        session_scope='session', source_evidence_ids=context['source_evidence_ids'], evidence_refs=[reference])
+        for key in precondition_keys_for_method(method)]
+    update = observation_update(result, facts, method=method)
+    result.update(update, observation_facts=[*result.get('observation_facts', []), *facts])
+    result['discovery_results'] = [*result.get('discovery_results', []), {
+        'action_id': f'fixture-measurement:{method}', 'action': 'measure', 'tool': 'catalog',
+        'method': method, 'context_id': context['context_id'], 'catalog_sha256': context['catalog_sha256'],
+        'status': 'measured', 'evidence_refs': [reference]}]
+    return result
+
+
 def install_fixture_runtime(monkeypatch, fixture):
     """Route LLMRuntime calls to an offline fixture without provider dispatch.
 

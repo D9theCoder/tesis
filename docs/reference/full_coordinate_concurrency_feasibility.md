@@ -1,5 +1,7 @@
 # Full-Coordinate Concurrency Feasibility
 
+**Historical measured report:** The source-bound observations and recommendations below retain their original epoch and acceptance scope. They do not prescribe current task evaluation or launch gates. See [current policy](summary_en.md).
+
 ## Decision
 
 Full matrix-coordinate concurrency is not enabled for thesis experiments. The

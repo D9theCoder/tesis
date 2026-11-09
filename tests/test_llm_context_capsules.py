@@ -1,9 +1,15 @@
-"""Regression coverage for the compact, coordinate-local model inputs."""
+"""Compact orchestration schemas keep selection inside the declared scope."""
+from foundation.discovery import discovery_action_schema, validate_discovery_action
+from tests.test_discovery import state_for
+import pytest
 
-from agents.orchestrator import _ORCHESTRATOR_SCHEMA, _decision_schema
 
-
-def test_orchestrator_native_schema_is_bound_to_current_allowed_methods():
-    schema = _decision_schema({"sqli_union", "scorer"})
-    assert schema["properties"]["next_agent"]["enum"] == ["scorer", "sqli_union"]
-    assert "enum" not in _ORCHESTRATOR_SCHEMA["properties"]["next_agent"]
+def test_orchestrator_schema_and_validation_reject_out_of_scope_method():
+    state = state_for('sqli_union')
+    state['task_spec'] = {'scope': {'methods': ['sqli_union']}}
+    schema = discovery_action_schema(state)
+    assert schema['properties']['method']['enum'] == ['sqli_union']
+    payload = {'action': 'select', 'tool': 'method', 'method': 'bf_spray',
+               'context_id': 'context:unrelated', 'reason_code': 'select-method'}
+    with pytest.raises(ValueError, match='outside the declared task scope'):
+        validate_discovery_action(state, payload)

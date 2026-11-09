@@ -10,27 +10,15 @@ ITERATION_UNIT = "method_visit"
 
 
 def eligible_methods(state: dict, surface: str | None = None) -> list[str]:
-    """Return unvisited methods under the configured experiment condition.
-
-    Linear receives the canonical surface list.  AKG receives only methods
-    whose derived prerequisites are currently ``true``; unknown evidence is
-    never promoted to viable.  Rejected selections and preparation failures are
-    never offered again as if they had not happened.
-    """
-    from foundation.preconditions import statuses_snapshot
-
-    surface = surface or state.get("current_surface", "sqli")
-    canonical = METHODS_BY_SURFACE.get(surface, [])
-    candidates = (
-        [method for method in canonical
-         if all(value == "true" for value in statuses_snapshot(state, method).values())]
-        if state.get("experiment_condition") == "akg_guided_hybrid" else canonical
-    )
-    excluded = set(state.get("attempted_agents", [])) | set(state.get("blocked_agents", [])) | set(state.get("failure_agents", []))
-    excluded.update(row["method"] for row in state.get("preparation_failures", []) if row.get("method"))
-    excluded.update(row.get("method") for row in state.get("selection_rejections", [])
-                    if isinstance(row, dict) and row.get("method"))
-    return [method for method in candidates if method in canonical and method not in excluded]
+    """Common investigation frontier; exploit gates still require measured truth."""
+    from foundation.discovery import permitted_methods, discovery_context_id
+    methods = permitted_methods(state)
+    if surface:
+        methods = [m for m in methods if m in METHODS_BY_SURFACE.get(surface, [])]
+    exhausted_contexts = {(r.get("method"), r.get("context_id")) for r in
+                           [*state.get("method_visits", []), *state.get("selection_rejections", []), *state.get("preparation_failures", [])]
+                          if r.get("context_id")}
+    return [m for m in methods if (m, discovery_context_id(state, m)) not in exhausted_contexts]
 
 
 def method_coverage(state: dict) -> dict[str, Any]:
@@ -44,12 +32,25 @@ def method_coverage(state: dict) -> dict[str, Any]:
 
 def stop_reason(state: dict) -> str | None:
     """Check before reserving another visit, including chain/fallback visits."""
+    spec = state.get("task_spec") or {}
+    if spec and spec.get('stop_rule') == 'goal_or_budget_or_no_permitted_path':
+        from core.evaluation_contracts import assess_task
+        from core.scorer import artifact_from_state
+        if assess_task(artifact_from_state(state))['outcome_success'] == 1:
+            return 'task_goal_achieved'
+    budget = spec.get("budget") or {}
+    if budget.get("visits") is not None and int(state.get("iteration_count", 0)) >= budget["visits"]:
+        return "task_visit_budget_exhausted"
+    from evaluation.telemetry import provider_budget_reason
+    resource_stop = provider_budget_reason(state)
+    if resource_stop:
+        return resource_stop
     target = state.get("target_method")
     if target and target in state.get("attempted_agents", []):
         return "target_method_complete"
     if int(state.get("iteration_count", 0)) >= int(state.get("max_iterations", 30)):
         return "budget_exhausted"
-    if target:
+    if target or spec:
         return None
     if state.get("stop_policy", "impact") == "coverage":
         if method_coverage(state)["ratio"] >= float(state.get("coverage_target", 0.70)):

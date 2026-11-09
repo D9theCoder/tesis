@@ -94,9 +94,9 @@ DRAFT_EPOCH_KEYS = frozenset({
     "epoch_id", "output_root", "output_root_created", "execution_date",
 })
 DRAFT_POLICY_KEYS = frozenset({
-    "rubric_version", "scoring_profile", "scoring_oracles",
-    "scoring_policy_epoch", "ranking_profile", "oracle_preregistration",
-    "candidate_order", "historical_smethod",
+    "evaluation_contract", "task_catalog", "scoring_oracles",
+    "scoring_policy_epoch", "oracle_preregistration",
+    "candidate_order",
 })
 DRAFT_COST_KEYS = frozenset({
     "status", "token_price_schedule", "sources", "effective_at_basis",
@@ -153,10 +153,9 @@ GIT_SOURCE_SCOPE = (
 # executed or treated as an approval.  Linking the draft is not registration.
 STUDY_CONTRACT_VERSION = 'study-config'
 STUDY_CONTRACT_PATH = "config/research/autoresearch-primary-study-2026-10-31.json"
-STUDY_SCORING_RUNTIME_PROVISIONAL = "runtime-scoring"
-STUDY_SCORING_FINAL_SOURCE = "thesis_score_receipt only"
+STUDY_SCORING_FINAL_SOURCE = "task_result"
 STUDY_FROZEN_INPUTS = frozenset({
-    "scoring_profile", "scoring_oracles", "scoring_policy_epoch",
+    "task_catalog", "scoring_oracles", "scoring_policy_epoch",
     "token_price_schedule", "fixture_id", "protocol_version", "candidate_budget",
 })
 ORACLE_PREREGISTRATION_DRAFT_PATH = (
@@ -410,8 +409,8 @@ def validate_design(draft: Mapping[str, Any]) -> list[dict[str, Any]]:
         unknown = sorted(set(policy) - DRAFT_POLICY_KEYS)
         if unknown:
             issues.append(_issue("policy_unknown_fields", f"unknown policy fields: {unknown}"))
-        if policy.get("rubric_version") != "thesis-scoring":
-            issues.append(_issue("rubric_version_invalid", "rubric_version must be thesis-scoring"))
+        if policy.get("evaluation_contract") != "task-evaluation":
+            issues.append(_issue("evaluation_contract_invalid", "evaluation_contract must be task-evaluation"))
         declared_policy_epoch = policy.get("scoring_policy_epoch")
         intended_epoch_id = declared_policy_epoch.get("intended_epoch_id") \
             if isinstance(declared_policy_epoch, Mapping) else None
@@ -709,11 +708,13 @@ def load_configured(config_path: str | Path) -> dict[str, Any]:
             }
         from evaluation.scoring_evidence import evidence_hash, validate_evidence_config
 
-        profile = dict(config.scoring_profile or {})
+        from evaluation.research_plan import load_task_catalog
+        catalog = load_task_catalog(path)
         oracles = list(config.scoring_oracles or [])
         oracle_validation: dict[str, Any] = {"valid": None, "reason": None}
         try:
-            validate_evidence_config(config.scoring_rubric_version, profile, oracles)
+            for task in catalog.values():
+                validate_evidence_config(config.evaluation_contract, task, oracles)
             oracle_validation = {"valid": True, "reason": None}
         except (TypeError, ValueError) as exc:
             oracle_validation = {"valid": False, "reason": str(exc)}
@@ -754,9 +755,9 @@ def load_configured(config_path: str | Path) -> dict[str, Any]:
             "protocol_version": config.protocol_version,
             "output_dir": config.output_dir,
             "scoring_mode": config.scoring_mode,
-            "scoring_rubric_version": config.scoring_rubric_version,
-            "scoring_profile": profile,
-            "scoring_profile_sha256": evidence_hash(profile) if profile else None,
+            "evaluation_contract": config.evaluation_contract,
+            "task_catalog": catalog,
+            "task_catalog_sha256": evidence_hash(catalog),
             "scoring_oracles": oracles,
             "scoring_oracles_sha256": evidence_hash(oracles) if oracles else None,
             "scoring_oracle_source_ids": sorted({
@@ -867,205 +868,49 @@ def analyse_models(draft: Mapping[str, Any], configured: Mapping[str, Any]) -> t
     return entries, blockers, warnings
 
 
-def analyse_policy(draft: Mapping[str, Any], configured: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    blockers: list[dict[str, Any]] = []
-    policy = draft["policy"]
-    profile = configured.get("scoring_profile") or {}
-    epoch = configured.get("scoring_policy_epoch") or {}
-    oracles = configured.get("scoring_oracles") or []
-    oracle_validation = configured.get("scoring_oracle_validation") or {}
-    if not profile:
-        blockers.append(_blocker(
-            "scoring_profile_missing", "policy",
-            "config.scoring_profile is empty; a frozen ranking/scoring profile is required before selection",
-        ))
-    if not epoch.get("epoch_id"):
-        blockers.append(_blocker(
-            "scoring_policy_epoch_missing", "policy",
-            "config.scoring_policy_epoch has no epoch_id; the draft epoch is not frozen",
-        ))
-    if not oracles:
-        blockers.append(_blocker("scoring_oracles_missing", "policy", "config.scoring_oracles is empty"))
-    elif oracle_validation.get("valid") is not True:
-        blockers.append(_blocker(
-            "scoring_oracles_invalid", "policy",
-            f"configured scoring oracle sources failed validation: {oracle_validation.get('reason')}",
-        ))
-    declared_oracles = policy.get("scoring_oracles") or {}
-    if declared_oracles.get("sha256") and \
-            declared_oracles.get("sha256") != configured.get("scoring_oracles_sha256"):
-        blockers.append(_blocker(
-            "scoring_oracle_hash_drift", "policy",
-            "the draft scoring-oracle hash no longer matches the configured operator sources",
-        ))
-    declared_ids = sorted(declared_oracles.get("source_ids") or [])
-    if declared_ids and declared_ids != sorted(configured.get("scoring_oracle_source_ids") or []):
-        blockers.append(_blocker(
-            "scoring_oracle_sources_drift", "policy",
-            "the draft scoring-oracle source IDs no longer match the configured operator sources",
-        ))
-    ranking = dict(policy.get("ranking_profile") or {})
-    declared_profile = policy.get("scoring_profile") or {}
-    declared_epoch = policy.get("scoring_policy_epoch") or {}
-    intended_epoch_id = (draft.get("intended_epoch") or {}).get("epoch_id")
-    configured_epoch_id = epoch.get("epoch_id")
-    configured_digest = (
-        _canonical_hash({key: value for key, value in profile.items() if key != "sha256"})
-        if profile else None
-    )
-    configured_profile_id = profile.get("profile_id") if profile else None
-    approved_digest = ranking.get("sha256") or declared_profile.get("sha256")
-    approved_profile_id = ranking.get("profile_id") or declared_profile.get("profile_id")
-    digest_match = None
-    profile_id_match = None
-    epoch_match = None
-    if profile:
-        if not approved_digest:
-            blockers.append(_blocker(
-                "ranking_profile_digest_missing", "policy",
-                "the approved draft ranking profile declares no digest; the configured frozen "
-                "profile cannot be shown to be the approved profile",
-            ))
-        else:
-            digest_match = configured_digest == approved_digest
-            if not digest_match:
-                blockers.append(_blocker(
-                    "ranking_profile_digest_mismatch", "policy",
-                    f"configured scoring profile canonical digest {configured_digest} does not "
-                    f"match the approved draft ranking digest {approved_digest}; the configured "
-                    "profile must not be substituted for the approved profile",
-                    evidence={
-                        "configured_sha256": configured_digest,
-                        "approved_sha256": approved_digest,
-                    },
-                ))
-        if approved_profile_id and configured_profile_id:
-            profile_id_match = approved_profile_id == configured_profile_id
-            if not profile_id_match:
-                blockers.append(_blocker(
-                    "ranking_profile_identity_mismatch", "policy",
-                    f"configured scoring profile_id {configured_profile_id!r} does not match "
-                    f"the approved draft profile_id {approved_profile_id!r}",
-                    evidence={
-                        "configured_profile_id": configured_profile_id,
-                        "approved_profile_id": approved_profile_id,
-                    },
-                ))
-        if profile.get("sha256") and profile.get("sha256") != configured_digest:
-            blockers.append(_blocker(
-                "scoring_profile_self_hash_mismatch", "policy",
-                "the configured scoring profile's own sha256 does not match its canonical "
-                "content digest; the profile cannot be bound to an approved draft",
-            ))
-    approved_epoch_ids = sorted({
-        value
-        for value in (
-            declared_epoch.get("epoch_id"),
-            declared_epoch.get("intended_epoch_id"),
-            intended_epoch_id,
-        )
-        if value
-    })
-    epoch_conflict = len(approved_epoch_ids) > 1
-    if epoch_conflict:
-        blockers.append(_blocker(
-            "scoring_policy_epoch_identity_conflict", "policy",
-            "the approved draft declares contradictory scoring policy epoch identities: "
-            f"{approved_epoch_ids}; a configured epoch cannot match every identity",
-            evidence={"approved_epoch_ids": approved_epoch_ids},
-        ))
-    if configured_epoch_id and approved_epoch_ids:
-        epoch_match = not epoch_conflict and configured_epoch_id in approved_epoch_ids
-        if not epoch_match:
-            blockers.append(_blocker(
-                "scoring_policy_epoch_identity_mismatch", "policy",
-                f"configured scoring policy epoch {configured_epoch_id!r} does not match "
-                f"every approved draft epoch identity {approved_epoch_ids}",
-                evidence={
-                    "configured_epoch_id": configured_epoch_id,
-                    "approved_epoch_ids": approved_epoch_ids,
-                    "conflicting_declarations": epoch_conflict,
-                },
-            ))
-    for label, declared_epoch_digest in (
-        ("draft scoring policy epoch", declared_epoch.get("ranking_profile_sha256")),
-        ("configured scoring policy epoch", epoch.get("ranking_profile_sha256")),
-    ):
-        if declared_epoch_digest and approved_digest and declared_epoch_digest != approved_digest:
-            blockers.append(_blocker(
-                "scoring_policy_epoch_ranking_digest_mismatch", "policy",
-                f"{label} ranking_profile_sha256 {declared_epoch_digest} does not match the "
-                f"approved draft ranking digest {approved_digest}",
-                evidence={
-                    "source": label,
-                    "epoch_sha256": declared_epoch_digest,
-                    "approved_sha256": approved_digest,
-                },
-            ))
-    if ranking.get("status") != "present_frozen_before_selection":
-        blockers.append(_blocker(
-            "ranking_profile_missing", "policy",
-            "no owner-approved, frozen 27-entry ranking profile exists before selection",
-        ))
-    preregistration = policy.get("oracle_preregistration") or {}
-    if preregistration.get("status") not in {"present", "preregistered"}:
-        blockers.append(_blocker(
-            "oracle_preregistration_missing", "policy",
-            "independent oracle evidence preregistration is not recorded; configured scoring "
-            "oracle sources are configuration, not preregistered independent evidence",
-        ))
-    candidate_order = dict(policy.get("candidate_order") or {})
+def analyse_policy(draft, configured):
+    from core.evaluation_contracts import TASK_CONTRACT, validate_task_spec, fixture_availability
+    from evaluation.scoring_evidence import evidence_hash, validate_sources
+    policy = draft.get('policy') or {}
+    catalog = configured.get('task_catalog') or {}
+    oracles = configured.get('scoring_oracles') or []
+    epoch = configured.get('scoring_policy_epoch') or {}
+    blockers = []
+    if configured.get('evaluation_contract') != TASK_CONTRACT or policy.get('evaluation_contract') != TASK_CONTRACT:
+        blockers.append(_blocker('evaluation_contract_missing', 'policy', 'Prospective tasks require task-evaluation; historical contracts are read-only.'))
+    if not catalog:
+        blockers.append(_blocker('task_catalog_missing', 'policy', 'Frozen concrete task goals are required before execution.'))
+    declared = policy.get('task_catalog') or {}
+    actual = evidence_hash(catalog)
+    if declared.get('sha256') != actual or epoch.get('task_catalog_sha256') != actual:
+        blockers.append(_blocker('task_catalog_binding_mismatch', 'policy', 'Approved task catalog, configured catalog and policy epoch must match.'))
+    intended = (draft.get('intended_epoch') or {}).get('epoch_id')
+    if not intended or epoch.get('epoch_id') != intended or (policy.get('scoring_policy_epoch') or {}).get('epoch_id') != intended:
+        blockers.append(_blocker('task_policy_epoch_mismatch', 'policy', 'Task policy epoch must match the declared experiment epoch.'))
+    tasks = []
     try:
-        from core.payload_policy import (
-            CANDIDATE_ORDER_POLICY,
-            CANDIDATE_ORDER_POLICY_VERSION,
-            CANDIDATE_ORDER_TRIGGER,
-        )
-
-        candidate_order.update({
-            "status": "IMPLEMENTED_AND_FROZEN",
-            "policy_version": CANDIDATE_ORDER_POLICY_VERSION,
-            "candidate_order_policy": CANDIDATE_ORDER_POLICY,
-            "fallback_trigger": CANDIDATE_ORDER_TRIGGER,
-        })
-    except ImportError:
-        pass
-    if candidate_order.get("status") != "IMPLEMENTED_AND_FROZEN":
-        blockers.append(_blocker(
-            "candidate_order_unimplemented_unfrozen", "policy",
-            "generated-first/static-fallback is owner direction only; the fallback trigger "
-            "is not frozen and runtime ordering is unchanged",
-        ))
-    return {
-        "rubric_version": policy.get("rubric_version"),
-        "configured_scoring_mode": configured.get("scoring_mode"),
-        "configured_rubric_version": configured.get("scoring_rubric_version"),
-        "scoring_profile_present": bool(profile),
-        "scoring_profile_sha256": configured.get("scoring_profile_sha256"),
-        "scoring_policy_epoch": epoch or None,
-        "scoring_oracles_present": bool(oracles),
-        "scoring_oracles_count": len(oracles),
-        "scoring_oracles_sha256": configured.get("scoring_oracles_sha256"),
-        "scoring_oracle_validation": oracle_validation,
-        "ranking_profile": {
-            **ranking,
-            "canonical_source": "approved_draft_commitment",
-            "configured_binding": {
-                "configured_profile_present": bool(profile),
-                "configured_canonical_sha256": configured_digest,
-                "configured_profile_id": configured_profile_id,
-                "configured_epoch_id": configured_epoch_id,
-                "approved_sha256": approved_digest,
-                "approved_profile_id": approved_profile_id,
-                "digest_match": digest_match,
-                "profile_id_match": profile_id_match,
-                "epoch_match": epoch_match,
-            },
-        },
-        "oracle_preregistration": preregistration,
-        "candidate_order": candidate_order,
-        "historical_smethod": policy.get("historical_smethod"),
-    }, blockers
+        validate_sources(oracles)
+    except (ValueError, TypeError) as exc:
+        blockers.append(_blocker('oracle_sources_invalid', 'policy', str(exc)))
+    for coordinate, task in catalog.items():
+        try:
+            validate_task_spec(task)
+            availability = fixture_availability({'config': {'scoring_oracles': oracles}}, task)
+            if availability['status'] != 'valid':
+                blockers.append(_blocker('task_fixture_unavailable', 'policy', f"{coordinate}: {availability['reason']}"))
+            tasks.append({'coordinate': coordinate, 'task_id': task['task_id'], 'task_sha256': task['task_sha256'], 'fixture': availability})
+        except (ValueError, TypeError, KeyError) as exc:
+            blockers.append(_blocker('task_definition_invalid', 'policy', f'{coordinate}: {exc}'))
+    for row in draft.get('coordinates', []):
+        key = f"{row.get('surface')}:{row.get('security_level')}"
+        task = catalog.get(key)
+        if not task:
+            blockers.append(_blocker('coordinate_task_missing', 'policy', f"{row.get('coordinate_id')}: {key}"))
+    oracle_pin = policy.get('scoring_oracles') or {}
+    if oracle_pin.get('sha256') != evidence_hash(oracles):
+        blockers.append(_blocker('oracle_source_binding_mismatch', 'policy', 'Independent controls must match the approved source hash.'))
+    return {'evaluation_contract': TASK_CONTRACT, 'task_catalog_sha256': actual, 'tasks': tasks,
+            'scoring_policy_epoch': epoch, 'scoring_oracles_sha256': evidence_hash(oracles)}, blockers
 
 
 def _schedule_sources_valid(cost: Mapping[str, Any]) -> tuple[bool, str | None]:
@@ -1673,18 +1518,15 @@ def _study_contract_issues(document: Mapping[str, Any], draft: Mapping[str, Any]
     if not isinstance(scoring, Mapping):
         issues.append(_issue("study_contract_scoring_missing", "scoring must be a mapping", "scoring"))
     else:
-        if scoring.get("rubric_version") != policy.get("rubric_version"):
+        if scoring.get("evaluation_contract") != policy.get("evaluation_contract"):
             issues.append(_issue(
                 "study_contract_rubric_mismatch",
-                f"expected {policy.get('rubric_version')!r}",
-                "scoring.rubric_version",
+                f"expected {policy.get('evaluation_contract')!r}",
+                "scoring.evaluation_contract",
             ))
-        if scoring.get("runtime_provisional") != STUDY_SCORING_RUNTIME_PROVISIONAL:
-            issues.append(_issue(
-                "study_contract_runtime_provisional_mismatch",
-                f"expected {STUDY_SCORING_RUNTIME_PROVISIONAL!r}",
-                "scoring.runtime_provisional",
-            ))
+        if scoring.get('primary_endpoints') != ['outcome_success', 'qualified_success']:
+            issues.append(_issue('study_contract_binary_endpoints_missing',
+                'declare outcome_success and qualified_success', 'scoring.primary_endpoints'))
         if scoring.get("final_source") != STUDY_SCORING_FINAL_SOURCE:
             issues.append(_issue(
                 "study_contract_final_source_mismatch",
@@ -1792,7 +1634,7 @@ def analyse_study_contract(
             ] if isinstance(profiles, list) else None,
         },
         "scoring": {
-            "rubric_version": scoring.get("rubric_version") if isinstance(scoring, Mapping) else None,
+            "evaluation_contract": scoring.get("evaluation_contract") if isinstance(scoring, Mapping) else None,
             "runtime_provisional": (
                 scoring.get("runtime_provisional") if isinstance(scoring, Mapping) else None
             ),
@@ -2172,7 +2014,7 @@ def _authorization_gate(draft: Mapping[str, Any]) -> dict[str, Any]:
     approval: Mapping[str, Any] = approval_value if isinstance(approval_value, Mapping) else {}
     policy_value = draft.get("policy")
     policy: Mapping[str, Any] = policy_value if isinstance(policy_value, Mapping) else {}
-    profile_value = policy.get("scoring_profile")
+    profile_value = policy.get("task_catalog")
     profile: Mapping[str, Any] = profile_value if isinstance(profile_value, Mapping) else {}
     epoch_value = policy.get("scoring_policy_epoch")
     epoch: Mapping[str, Any] = epoch_value if isinstance(epoch_value, Mapping) else {}
@@ -2190,10 +2032,10 @@ def _authorization_gate(draft: Mapping[str, Any]) -> dict[str, Any]:
         "e2e_authorized": bool(approved),
         "execution_authorized": bool(approved and frozen),
         "detail": (
-            "Owner approval and the frozen profile/policy epoch are recorded. Execution "
+            "Owner approval and the frozen task/policy epoch are recorded. Execution "
             "authorization remains bounded by the readiness blockers and containment rules."
             if approved and frozen else
-            "Owner approval and/or the frozen profile/policy epoch are not recorded; no "
+            "Owner approval and/or the frozen task/policy epoch are not recorded; no "
             "matrix launch, provider call or target traffic is authorized by this artifact."
         ),
     }
@@ -2537,7 +2379,7 @@ def build_readiness_report(
         "notes": [
             "Synthetic/offline checks demonstrate mechanics only; they are not experiment results.",
             "The declared study is executed by run_research_plan only after the frozen plan, "
-            "epoch config, ranking profile, policy and price schedule verify.",
+            "epoch config, task definitions, policy and source bindings verify.",
             "Oracle preregistration separates the prospective commitment/approval from "
             "per-run collected control proof.",
             "API-equivalent cost estimates are never reported as verified billed charges.",

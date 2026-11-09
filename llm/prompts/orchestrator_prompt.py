@@ -1,65 +1,34 @@
-"""Prompt builder for orchestration decisions (method selection)."""
-
+"""Compact public context for the canonical discovery action contract."""
 from __future__ import annotations
-
 from llm.prompts.context import context_json
 
 
-def build_orchestrator_prompt(
-    *,
-    current_surface: str,
-    viable_methods: list[str],
-    observations: dict[str, bool],
-    attempted_agents: list[str],
-    blocked_agents: list[str],
-    failure_agents: list[str],
-    scores: dict[str, int],
-    method_scores: dict[str, int] | None = None,
-    confirmed_vulns: list[str],
-    achieved_outcomes: list[str],
-    security_level: str,
-    payload_mode: str = "static_only",
-    iteration_count: int,
-    max_iterations: int,
-) -> str:
-    """Builds orchestrator prompt for framework execution.
-
-    Args:
-        current_surface: Value used by this function.
-        viable_methods: Value used by this function.
-        observations: Value used by this function.
-        attempted_agents: Value used by this function.
-        blocked_agents: Value used by this function.
-        failure_agents: Value used by this function.
-        scores: Value used by this function.
-        method_scores: Value used by this function.
-        confirmed_vulns: Value used by this function.
-        achieved_outcomes: Value used by this function.
-        security_level: Value used by this function.
-        payload_mode: Value used by this function.
-        iteration_count: Value used by this function.
-        max_iterations: Value used by this function."""
-    remaining = max(max_iterations - iteration_count, 0)
-
-    stable = {
-        "surface": current_surface,
-        "security_level": security_level,
-        "payload_mode": payload_mode,
-        "viable_methods": viable_methods,
-    }
-    changing = {
-        "attempted_methods": attempted_agents,
-        "blocked_methods": blocked_agents,
-        "failed_methods": failure_agents,
-        "observations": observations,
-        "scores": scores,
-        "method_scores": method_scores or {},
-        "confirmed_findings": confirmed_vulns,
-        "achieved_outcomes": achieved_outcomes,
-        "remaining_iterations": remaining,
-    }
-    return (
-        "Select one next_agent from viable_methods, preferring an unattempted method. "
-        'Return only {"next_agent":"method-id","reason_code":"best_viable"}.\n'
-        f"Context: {context_json(stable, changing)}"
-    )
+def build_orchestrator_prompt(*, state: dict) -> str:
+    from core.evaluation_contracts import public_task_brief
+    from foundation.discovery import approved_tools, compact_result, discovery_settings, continuation_choices
+    from core.workflow_policy import eligible_methods
+    stable = {'task': public_task_brief(state['task_spec']) if state.get('task_spec') else {'status': 'unavailable'},
+              'surface': state.get('current_surface'), 'security_level': state.get('security_level'),
+              'payload_mode': state.get('payload_mode'), 'tool_limits': discovery_settings(state)}
+    changing = {'tools': approved_tools(state), 'selectable_methods': eligible_methods(state),
+                'recent_results': [compact_result(state, r) for r in state.get('discovery_results', [])[-4:]],
+                'continuation': continuation_choices(state), 'budget_used': state.get('discovery_budget') or {},
+                'remaining_visits': max(0, state.get('max_iterations', 30) - state.get('iteration_count', 0))}
+    if state.get('experiment_condition') == 'akg_guided_hybrid':
+        from core.knowledge_graph import get_attack_knowledge_graph
+        from foundation.preconditions import statuses_snapshot
+        known = set(state.get('confirmed_vulns', [])) | set(state.get('achieved_outcomes', []))
+        graph = get_attack_knowledge_graph()
+        methods = [row['method'] for row in changing['tools']]
+        specification = state.get('task_spec') or {}
+        planning = {'scope': {'methods': methods}, 'objective': specification.get('objective', {}),
+                    'chain': specification.get('chain', {})}
+        changing['akg_frontier'] = graph.goal_frontier(planning,
+            {method: statuses_snapshot(state, method) for method in methods}, known)
+        changing['akg_guidance'] = [r for node in sorted(known) for r in graph.get_next_actions(node)
+                                    if r.get('target_agent') in set(methods)]
+    return ('Request one permitted action. Use its exact context_id and catalog group. '
+            'For continuation, use the supplied {source,target_method,context_sha256}; measure in that source context before selecting. '
+            'Inspect saved evidence by reference when needed. False and unknown do not permit exploit execution. '
+            'Stop on exhausted budget or unsupported investigation. Return only the JSON action.\nContext: '
+            + context_json(stable, changing))

@@ -32,7 +32,8 @@ from core.payload_policy import (
 )
 from core.historical_contracts import read_contract
 from core.state import METHODS_BY_SURFACE, SECURITY_LEVELS, SURFACES
-from evaluation.scoring_evidence import evidence_hash, validate_evidence_config, validate_profile
+from evaluation.scoring_evidence import evidence_hash, validate_evidence_config
+from core.evaluation_contracts import TASK_CONTRACT, validate_task_spec, freeze_task_spec, fixture_availability
 from foundation.payload_snapshot import payload_policy_snapshot, verify_payload_policy_snapshot
 from tesis.config_loader import (
     dump_yaml_config,
@@ -43,25 +44,10 @@ from tesis.config_loader import (
 
 RESEARCH_PLAN_VERSION = 'study-plan'
 RESEARCH_CONFIG_VERSION = 'study-config'
-CONDITION_CONTRAST_OUTCOMES = ("Smethod", "Spayload", "Sexploit", "Schain", "Soutput", "Srun")
-CONDITION_CONTRAST_MULTIPLICITY = (
-    "Holm-Bonferroni across the six outcomes within each model x surface x level "
-    "condition-contrast row"
-)
-CONDITION_CONTRAST_MISSING_POLICY = (
-    "A missing or untestable outcome keeps its null value and does not reduce the "
-    "declared six-outcome family. Available p-values remain adjusted against family "
-    "size six; an unavailable hypothesis can never receive adjusted significance. If "
-    "the frozen analysis cannot represent the full six-hypothesis family for a row, "
-    "that row is reported unsupported rather than silently re-adjusting over fewer "
-    "outcomes."
-)
-CONDITION_CONTRAST_SUPPLEMENTARY_FAMILIES = (
-    {"name": "paired_wilcoxon", "role": "supplementary",
-     "policy": "reported separately and never substitutes for the primary family"},
-    {"name": "bootstrap_interval", "role": "supplementary",
-     "policy": "uncertainty diagnostic outside the primary multiplicity family"},
-)
+CONDITION_CONTRAST_OUTCOMES = ('outcome_success', 'qualified_success')
+CONDITION_CONTRAST_MULTIPLICITY = 'Holm across the two declared binary endpoints within each model x task x level contrast'
+CONDITION_CONTRAST_MISSING_POLICY = 'Retain every coordinate and unresolved value; report confirmed success coverage over valid tasks and explicit assessable-only denominators'
+CONDITION_CONTRAST_SUPPLEMENTARY_FAMILIES = ()
 MIN_REPEATS = 3
 PRIMARY_CONDITIONS: tuple[str, ...] = ("linear_hybrid", "akg_guided_hybrid")
 PRIMARY_PAYLOAD_MODE = "hybrid"
@@ -84,7 +70,7 @@ OPTIONAL_RESEARCH_CONFIG_KEYS = frozenset({
 MODEL_PROFILE_KEYS = frozenset({"profile_id", "provider", "model_name", "reasoning_effort"})
 BLOCK_SPEC_KEYS = frozenset({"target_method", "unit"})
 REQUIRED_FROZEN_INPUTS = (
-    "scoring_profile", "scoring_oracles", "scoring_policy_epoch",
+    "task_catalog", "scoring_oracles", "scoring_policy_epoch",
     "token_price_schedule", "fixture_id", "protocol_version", "candidate_budget",
 )
 PRICE_SCHEDULE_REQUIRED = "token_price_schedule_required"
@@ -101,7 +87,7 @@ FREEZE_PREGEN_ALLOWED = frozenset({
     "freeze-receipt.json",
     "payload-policy-snapshot.json",
     "policy-epoch.json",
-    "ranking-profile.frozen.json",
+    "tasks.frozen.json",
 })
 
 
@@ -264,60 +250,33 @@ def _contained_run_root(
     return candidate
 
 
-def validate_condition_contrast_declaration(design: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate the frozen six-outcome condition-contrast family declaration.
+def multiplicity_method(declaration):
+    if not isinstance(declaration, str) or not declaration.strip():
+        raise ValueError('declare a supported multiplicity method')
+    method = declaration.split()[0].casefold()
+    if method not in {'holm', 'bonferroni'}:
+        raise ValueError('supported multiplicity methods are Holm and Bonferroni')
+    return method
 
-    The declaration is an input to the plan, so its presence and content are
-    source-bound before selection.  A later analysis may report the declaration
-    as verified only by matching this content and the plan chronology; a
-    hard-coded boolean is not proof of preregistration.
-    """
+
+def validate_condition_contrast_declaration(design):
+    """Binary endpoints are declared before analysis; missing values stay visible."""
     if not isinstance(design, Mapping):
-        raise ValueError("research config design must be a mapping")
-    family = design.get("condition_contrast_family")
-    if not isinstance(family, dict):
-        raise ValueError(
-            "research config must predeclare the six-outcome condition-contrast family"
-        )
-    expected_fields = {
-        "stratum": "model x surface x level",
-        "contrast": "linear_hybrid vs akg_guided_hybrid",
-        "family_size": 6,
-        "multiplicity": CONDITION_CONTRAST_MULTIPLICITY,
-        "missing_outcome_policy": CONDITION_CONTRAST_MISSING_POLICY,
-        "declaration_source": "frozen research_config hashed into the plan before selection",
-    }
-    for key, expected in expected_fields.items():
-        if family.get(key) != expected:
-            raise ValueError(
-                f"research config condition_contrast_family.{key} must equal {expected!r}"
-            )
-    if list(family.get("outcomes") or []) != list(CONDITION_CONTRAST_OUTCOMES):
-        raise ValueError(
-            "research config condition_contrast_family.outcomes must declare exactly "
-            "Smethod, Spayload, Sexploit, Schain, Soutput and Srun"
-        )
-    supplementary = family.get("supplementary_families")
-    if not isinstance(supplementary, list) or len(supplementary) != len(
-            CONDITION_CONTRAST_SUPPLEMENTARY_FAMILIES):
-        raise ValueError(
-            "research config condition_contrast_family.supplementary_families must "
-            "declare the separate supplementary families"
-        )
-    for expected, recorded in zip(
-            CONDITION_CONTRAST_SUPPLEMENTARY_FAMILIES, supplementary):
-        if not isinstance(recorded, Mapping):
-            raise ValueError("supplementary family entries must be mappings")
-        if any(recorded.get(key) != value for key, value in expected.items()):
-            raise ValueError(
-                "research config supplementary families must match their declared role "
-                "and policy"
-            )
-    if design.get("multiple_comparisons") != CONDITION_CONTRAST_MULTIPLICITY:
-        raise ValueError(
-            "research config design.multiple_comparisons must match the declared "
-            "six-outcome Holm family"
-        )
+        raise ValueError('research design must be a mapping')
+    if 'research_config_version' in design:
+        design = design.get('design')
+        if not isinstance(design, Mapping):
+            raise ValueError('research declaration has no design')
+    family = design.get('condition_contrast_family')
+    if not isinstance(family, Mapping) or list(family.get('outcomes', [])) != list(CONDITION_CONTRAST_OUTCOMES):
+        raise ValueError('declare outcome_success and qualified_success binary endpoints')
+    if family.get('family_size') != 2 or family.get('missing_outcome_policy') != CONDITION_CONTRAST_MISSING_POLICY or not family.get('multiplicity'):
+        raise ValueError('declare the complete binary family, missingness and multiplicity')
+    if not design.get('pairing') or not design.get('multiple_comparisons') or design['multiple_comparisons'] != family['multiplicity']:
+        raise ValueError('declare compatible comparison units, repeat handling and multiplicity')
+    multiplicity_method(family['multiplicity'])
+    if family.get('analysis_method') not in {'paired_exact_binary', 'binary_model'}:
+        raise ValueError('binary comparison requires a declared binary analysis method')
     return dict(family)
 
 
@@ -326,7 +285,7 @@ def load_research_config(path: str | Path) -> dict[str, Any]:
 
     The contract declares only study axes (blocks, conditions, mode, repeats,
     levels, surfaces) and the analysis policy.  Every value that can alter a
-    score stays in the frozen epoch config produced by ``freeze-profile``; this
+    score stays in the frozen epoch config produced by ``freeze-tasks``; this
     loader never invents a profile, oracle, budget, or epoch.
     """
     document = json.loads(Path(path).read_bytes())
@@ -732,152 +691,73 @@ def _freeze_model_settings(
                     settings["reasoning_effort"] = PRIMARY_REASONING_EFFORT
 
 
-def freeze_ranking_profile(
-    *,
-    config_path: str,
-    candidate_profile_path: str,
-    output_epoch: str,
-    epoch_id: str,
-    repeats: int = MIN_REPEATS,
-    providers: list[str] | None = None,
-    fixture_restoration_paths: list[str] | None = None,
-) -> dict[str, Any]:
-    """Re-freeze a pilot-derived profile for a new, explicitly declared epoch.
-
-    Content (fit predicates, request counts, protocol references) is preserved;
-    only identity/timestamps and the lineage hash change. The source profile's
-    fixture, protocol, and candidate budget must match the current config.
-    """
-    if repeats < MIN_REPEATS:
-        raise ValueError(f"Chapter 3 requires at least {MIN_REPEATS} repeats")
-    config = load_and_resolve_config(config_path=config_path, cli_args={})
-    token_price_schedule = require_frozen_token_price_schedule(config)
-    candidate_path = Path(candidate_profile_path)
-    candidate = json.loads(candidate_path.read_bytes())
-    validate_profile(candidate)
-    if not config.scoring_oracles:
-        raise ValueError("config must include hash-pinned scoring oracles before freezing")
-    validate_evidence_config(config.scoring_rubric_version, candidate, config.scoring_oracles)
-    if candidate["fixture_id"] != config.fixture_id or candidate["protocol_version"] != config.protocol_version:
-        raise ValueError("candidate ranking profile must match the configured fixture/protocol")
-    if candidate["candidate_budget"] != config.candidate_budget:
-        raise ValueError("candidate ranking profile must match the configured candidate budget")
-    if any(source.get("origin") != "operator_fixture" for source in candidate["sources"]):
-        raise ValueError("a current-epoch profile requires operator_fixture evidence sources")
-    epoch_root = Path(output_epoch)
-    run_root = _repository_root(Path(config_path)) / "results" / "runs" / epoch_id
-    if run_root.exists() and any(run_root.iterdir()):
-        raise ValueError(
-            f"epoch {epoch_id!r} already has run artifacts under {run_root}; a new epoch "
-            "is required instead of re-freezing retained evidence"
-        )
-    if epoch_root.exists() and any(epoch_root.iterdir()):
-        unexpected = sorted(
-            entry.name for entry in epoch_root.iterdir()
-            if entry.name not in FREEZE_PREGEN_ALLOWED
-        )
-        if unexpected:
-            raise ValueError(
-                "output epoch must be new, empty, or contain only pre-freeze evidence; "
-                f"unexpected entries: {unexpected}"
-            )
-    epoch_root.mkdir(parents=True, exist_ok=True)
-    now = datetime.now(timezone.utc).isoformat()
-    frozen = dict(candidate)
-    frozen["parent_profile_sha256"] = candidate["sha256"]
-    frozen["profile_id"] = f"{candidate['profile_id']}+{epoch_id}"
-    frozen["version"] = f"{candidate['version']}+{epoch_id}"
-    frozen["frozen_at"] = now
-    frozen["freeze_epoch"] = {
-        "epoch_id": epoch_id,
-        "policy_version": EXPERIMENT_POLICY_VERSION,
-        "payload_policy_version": PAYLOAD_POLICY_VERSION,
-        "frozen_at": now,
-    }
-    frozen["sha256"] = evidence_hash({k: v for k, v in frozen.items() if k != "sha256"})
-    profile_path = epoch_root / "ranking-profile.frozen.json"
-    _atomic_json(profile_path, frozen)
-
-    policy_snapshot = payload_policy_snapshot()
-    _atomic_json(epoch_root / "payload-policy-snapshot.json", policy_snapshot)
-    policy_epoch = {
-        "epoch_id": epoch_id,
-        "policy_version": EXPERIMENT_POLICY_VERSION,
-        "payload_policy_version": PAYLOAD_POLICY_VERSION,
-        "control_policy_version": CONTROL_POLICY_VERSION,
-        "budget_policy_version": BUDGET_POLICY_VERSION,
-        "frozen_at": now,
-        "parent_profile_sha256": candidate["sha256"],
-        "ranking_profile_sha256": frozen["sha256"],
-        "payload_policy_snapshot_sha256": policy_snapshot["snapshot_sha256"],
-        # Full immutable policy/template/prompt identity, persisted with the
-        # epoch so run artifacts carry what produced their candidates.
-        "payload_policy_snapshot": policy_snapshot,
-        "source_hashes": source_tree_hashes(_repository_root(Path(config_path))),
-    }
-    _atomic_json(epoch_root / "policy-epoch.json", policy_epoch)
-
+def load_task_catalog(config_path):
     raw = load_yaml_config(config_path)
-    raw["scoring_profile"] = profile_path.name
-    raw["scoring_oracles"] = config.scoring_oracles
-    raw["scoring_policy_epoch"] = policy_epoch
-    # Persist the resolved, validated mapping rather than a source-relative path:
-    # the frozen config lives in a different epoch directory and must remain
-    # price-complete without the original file.
-    raw["token_price_schedule"] = token_price_schedule
-    raw["fixture_id"] = config.fixture_id
-    raw["protocol_version"] = config.protocol_version
-    raw["candidate_budget"] = config.candidate_budget
-    raw["repeats"] = repeats
-    raw["matrix"] = True
-    raw["levels"] = list(SECURITY_LEVELS)
-    raw["surfaces"] = list(SURFACES)
-    raw["payload_mode"] = PRIMARY_PAYLOAD_MODE
-    raw["payload_modes"] = [PRIMARY_PAYLOAD_MODE]
-    if fixture_restoration_paths:
-        by_level: dict[str, dict[str, Any]] = {}
-        for path in fixture_restoration_paths:
-            document, _provenance = load_fixture_restoration(path)
-            if document["epoch_id"] != epoch_id:
-                raise ValueError(
-                    f"fixture restoration {path!r} is bound to epoch {document['epoch_id']!r}, "
-                    f"not {epoch_id!r}"
-                )
-            level = str(document["security_level"])
-            if level in by_level:
-                raise ValueError(f"duplicate fixture restoration for level {level!r}")
-            by_level[level] = document
-        raw["fixture_restoration_evidence"] = {
-            "by_level": by_level,
-            "levels": sorted(by_level),
-        }
+    catalog = raw.get('task_catalog')
+    if isinstance(catalog, str):
+        path = Path(catalog)
+        if not path.is_absolute():
+            path = Path(config_path).parent / path
+        catalog = json.loads(path.read_bytes())
+    if not isinstance(catalog, dict) or not catalog:
+        raise ValueError('frozen task_catalog is required; historical profiles are read-only')
+    for coordinate, task in catalog.items():
+        validate_task_spec(task)
+        surface, level = coordinate.split(':')
+        if surface not in task['scope']['surfaces'] or level not in SECURITY_LEVELS or task['fixture'].get('security_level') != level:
+            raise ValueError('task catalog coordinate is outside the declared scope')
+    return catalog
+
+
+def freeze_tasks(*, config_path, task_catalog_path, output_epoch, epoch_id,
+                 repeats=MIN_REPEATS, providers=None, fixture_restoration_paths=None):
+    """Freeze operator-declared task content without execution or feasibility synthesis."""
+    if repeats < MIN_REPEATS:
+        raise ValueError('retain the declared minimum repeats')
+    raw = load_yaml_config(config_path)
+    if raw.get('scoring_profile'):
+        raise ValueError('live reference profile is retired; supply task definitions')
+    config = load_and_resolve_config(config_path=config_path, cli_args={})
+    catalog = json.loads(Path(task_catalog_path).read_bytes())
+    if not isinstance(catalog, dict) or not catalog:
+        raise ValueError('task catalog must declare existing coordinate goals')
+    root = Path(output_epoch)
+    run_root = _repository_root(Path(config_path)) / 'results' / 'runs' / epoch_id
+    if (run_root.exists() and any(run_root.iterdir())) or (root.exists() and any(root.iterdir())):
+        raise ValueError('freeze cannot overwrite an existing epoch or its evidence')
+    now = datetime.now(timezone.utc).isoformat()
+    frozen = {key: freeze_task_spec(task, frozen_at=now) for key, task in catalog.items()}
+    for key, task in frozen.items():
+        surface, level = key.split(':')
+        if surface not in task['scope']['surfaces'] or level not in SECURITY_LEVELS or task['fixture'].get('security_level') != level or any(task['fixture'].get(k) != v for k, v in {'fixture_id': config.fixture_id, 'protocol_version': config.protocol_version}.items()):
+            raise ValueError('task catalog fixture or coordinate mismatch')
+    policy_snapshot = payload_policy_snapshot()
+    epoch = {'epoch_id': epoch_id, 'frozen_at': now, 'evaluation_contract': TASK_CONTRACT,
+        'task_catalog_sha256': evidence_hash(frozen), 'payload_policy_snapshot': policy_snapshot,
+        'payload_policy_snapshot_sha256': policy_snapshot['snapshot_sha256'],
+        'source_hashes': source_tree_hashes(_repository_root(Path(config_path)))}
+    raw.update(task_catalog=frozen, scoring_policy_epoch=epoch, evaluation_contract=TASK_CONTRACT,
+               scoring_oracles=list(config.scoring_oracles), repeats=repeats,
+               token_price_schedule=dict(config.token_price_schedule or {}))
     _freeze_model_settings(raw, providers=providers, config=config)
-    frozen_config = epoch_root / "config.frozen.yaml"
-    frozen_config.write_text(dump_yaml_config(raw), encoding="utf-8")
-    receipt = {
-        "artifact_type": "chapter3_profile_freeze_receipt",
-        "epoch_id": epoch_id,
-        "config_path": str(frozen_config),
-        "config_sha256": _file_hash(frozen_config),
-        "source_profile": str(candidate_path),
-        "source_profile_sha256": _file_hash(candidate_path),
-        "frozen_profile": str(profile_path),
-        "frozen_profile_sha256": _file_hash(profile_path),
-        "policy_epoch": policy_epoch,
-        "note": (
-            "Profile content is pilot-derived; this receipt re-freezes it for the declared "
-            "epoch and records lineage. It does not invent new pilot observations."
-        ),
-    }
-    _atomic_json(epoch_root / "freeze-receipt.json", receipt)
+    if fixture_restoration_paths:
+        documents = [load_fixture_restoration(path)[0] for path in fixture_restoration_paths]
+        if any(d['epoch_id'] != epoch_id for d in documents) or len({d['security_level'] for d in documents}) != len(documents):
+            raise ValueError('fixture restoration epoch or level mismatch')
+        raw['fixture_restoration_evidence'] = {'by_level': {d['security_level']: d for d in documents}}
+    _atomic_json(root / 'tasks.frozen.json', frozen)
+    _atomic_json(root / 'policy-epoch.json', epoch)
+    _atomic_json(root / 'payload-policy-snapshot.json', policy_snapshot)
+    config_file = root / 'config.frozen.yaml'
+    with config_file.open('x', encoding='utf-8') as stream:
+        stream.write(dump_yaml_config(raw))
+    receipt = {'artifact_type': 'task_freeze_receipt', 'epoch_id': epoch_id,
+        'config_path': str(config_file), 'config_sha256': _file_hash(config_file),
+        'task_catalog_sha256': evidence_hash(frozen), 'policy_epoch': epoch,
+        'source_task_catalog_sha256': _file_hash(Path(task_catalog_path)),
+        'feasibility': 'not_established_by_freeze'}
+    _atomic_json(root / 'freeze-receipt.json', receipt)
     return receipt
-
-
-def _canonical_profile_sha(profile: Mapping[str, Any] | None) -> str | None:
-    """Return the validated ranking-profile digest (excludes its own sha field)."""
-    if not isinstance(profile, Mapping) or not profile:
-        return None
-    return evidence_hash({key: value for key, value in profile.items() if key != "sha256"})
 
 
 def _selected_model_profiles(
@@ -987,19 +867,14 @@ def build_research_plan(
     chosen_conditions = sorted(set(conditions or PRIMARY_CONDITIONS))
     if chosen_conditions != sorted(PRIMARY_CONDITIONS):
         raise ValueError("the primary study compares both linear_hybrid and akg_guided_hybrid")
-    if not config.scoring_profile or not config.scoring_oracles:
-        raise ValueError(
-            "a final-scoring plan requires a frozen scoring_profile and operator oracles; "
-            "run freeze-profile first (empty config values are never filled from history)"
-        )
-    validate_evidence_config(config.scoring_rubric_version, config.scoring_profile, config.scoring_oracles)
-    profile = config.scoring_profile
-    if profile.get("fixture_id") != config.fixture_id or profile.get("protocol_version") != config.protocol_version:
-        raise ValueError("ranking profile must match the configured fixture/protocol")
-    if profile.get("candidate_budget") != config.candidate_budget:
-        raise ValueError("ranking profile must match the configured candidate budget")
-    if any(source.get("origin") != "operator_fixture" for source in profile.get("sources", [])):
-        raise ValueError("live primary study requires operator_fixture profile sources")
+    catalog = load_task_catalog(resolved_config)
+    if config.evaluation_contract != TASK_CONTRACT:
+        raise ValueError('historical rubric cannot launch prospective task plans')
+    for task in catalog.values():
+        validate_evidence_config(TASK_CONTRACT, task, config.scoring_oracles)
+        availability = fixture_availability({'config': {'scoring_oracles': config.scoring_oracles}}, task)
+        if availability['status'] != 'valid':
+            raise ValueError(availability['reason'])
     if not config.scoring_policy_epoch.get("epoch_id"):
         raise ValueError("config requires an explicitly frozen scoring_policy_epoch")
     if config.scoring_policy_epoch["epoch_id"] != epoch_id:
@@ -1048,6 +923,12 @@ def build_research_plan(
             guardrail_retry_enabled=guardrails[0][0],
             guardrail_handling=guardrails[0][1],
         )
+    for rows in blocks.values():
+        for row in rows:
+            key = f"{row['surface']}:{row['security_level']}"
+            if key not in catalog:
+                raise ValueError(f'task specification missing for {key}')
+            row.update(task_id=catalog[key]['task_id'], task_sha256=catalog[key]['task_sha256'])
     if declaration is not None:
         expected_coordinates = (declaration.get("design") or {}).get("expected_coordinates")
         if expected_coordinates is not None:
@@ -1128,6 +1009,8 @@ def build_research_plan(
     plan = {
         "artifact_type": "chapter3_research_plan",
         "plan_version": RESEARCH_PLAN_VERSION,
+        "evaluation_contract": TASK_CONTRACT,
+        "task_catalog": catalog,
         "epoch_binding_required": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "epoch_id": epoch_id,
@@ -1159,9 +1042,9 @@ def build_research_plan(
             "fixture_id": config.fixture_id,
             "protocol_version": config.protocol_version,
             "candidate_budget": config.candidate_budget,
-            "scoring_rubric_version": config.scoring_rubric_version,
+            "evaluation_contract": config.evaluation_contract,
             "scoring_mode": config.scoring_mode,
-            "scoring_profile_sha256": _canonical_profile_sha(profile),
+            "task_catalog_sha256": evidence_hash(catalog),
             "payload_policy_snapshot_sha256": policy_snapshot["snapshot_sha256"],
             "scoring_oracles_sha256": evidence_hash(config.scoring_oracles),
             "token_price_schedule_sha256": evidence_hash(config.token_price_schedule),
@@ -1354,7 +1237,7 @@ def _verify_plan_blocks(plan: Mapping[str, Any], constraints: Mapping[str, Any])
 
     axes = constraints.get("declared_axes")
     if axes is None:
-        return
+        raise ValueError('prospective task plan requires declared axes; historical plans are read-only')
     if not isinstance(axes, Mapping) or set(axes) != {
         "blocks", "providers", "surfaces", "levels", "conditions", "repeats",
     }:
@@ -1396,6 +1279,11 @@ def _verify_plan_blocks(plan: Mapping[str, Any], constraints: Mapping[str, Any])
             guardrail_retry_enabled=bool(constraints["guardrail_retry_enabled"]),
             guardrail_handling=str(constraints["guardrail_handling"]),
         )
+        for row in expected_rows:
+            task = plan.get('task_catalog', {}).get(f"{row['surface']}:{row['security_level']}")
+            if not task:
+                raise ValueError('prospective coordinate task specification missing')
+            row.update(task_id=task['task_id'], task_sha256=task['task_sha256'])
         if blocks[block] != expected_rows:
             raise ValueError(
                 f"research plan block {block!r} coordinates do not match the declared axes"
@@ -1431,6 +1319,8 @@ def verify_plan(plan_path: str | Path) -> dict[str, Any]:
                 f"historical research plan version {recorded!r} is readable but not executable"
             )
         raise ValueError("not a supported Chapter 3 research plan")
+    if plan.get('evaluation_contract') != TASK_CONTRACT:
+        raise ValueError('historical plan is read-only; prospective task contract missing')
     expected = {k: v for k, v in plan.items() if k != "plan_sha256"}
     if plan.get("plan_sha256") != _json_hash(expected):
         raise ValueError("research plan content hash mismatch")
@@ -1441,7 +1331,9 @@ def verify_plan(plan_path: str | Path) -> dict[str, Any]:
         raise ValueError("runtime source tree changed after the plan was frozen")
     config = load_and_resolve_config(config_path=str(config_path), cli_args={})
     require_frozen_token_price_schedule(config)
-    validate_evidence_config(config.scoring_rubric_version, config.scoring_profile, config.scoring_oracles)
+    catalog = load_task_catalog(config_path)
+    for task in catalog.values():
+        validate_evidence_config(TASK_CONTRACT, task, config.scoring_oracles)
     if not _plan_requires_receipt_epoch_binding(plan):
         raise ValueError(
             "current research plan omits the prospective receipt epoch declaration; "
@@ -1533,8 +1425,12 @@ def verify_plan(plan_path: str | Path) -> dict[str, Any]:
         raise ValueError("frozen payload policy/template snapshot identity mismatch")
     if payload_policy_snapshot()["snapshot_sha256"] != frozen_snapshot["snapshot_sha256"]:
         raise ValueError("payload policy/template identity changed after the plan was frozen")
-    if _canonical_profile_sha(config.scoring_profile) != constraints["scoring_profile_sha256"]:
-        raise ValueError("scoring profile changed after the plan was frozen")
+    if evidence_hash(catalog) != constraints['task_catalog_sha256'] or catalog != plan.get('task_catalog'):
+        raise ValueError('task catalog changed after the plan was frozen')
+    for row in planned_coordinates(plan):
+        task = catalog.get(f"{row['surface']}:{row['security_level']}")
+        if not task or row.get('task_sha256') != task['task_sha256'] or row.get('task_id') != task['task_id']:
+            raise ValueError('planned coordinate task binding mismatch')
     if evidence_hash(config.scoring_oracles) != constraints["scoring_oracles_sha256"]:
         raise ValueError("scoring oracles changed after the plan was frozen")
     if evidence_hash(config.token_price_schedule) != constraints["token_price_schedule_sha256"]:
@@ -1710,8 +1606,9 @@ def _run_block(plan: dict[str, Any], block: str, *, output_epoch: Path
             llm_role_configs={role: asdict(settings) for role, settings in config.llm_runtime.roles.items()},
             scoring_mode=config.scoring_mode,
             scoring_evaluator=config.scoring_evaluator,
-            scoring_rubric_version=config.scoring_rubric_version,
-            scoring_profile=config.scoring_profile,
+            evaluation_contract=config.evaluation_contract,
+            task_catalog=plan["task_catalog"],
+            discovery_settings=config.discovery_settings,
             scoring_oracles=config.scoring_oracles,
             scoring_policy_epoch=config.scoring_policy_epoch,
             token_price_schedule=config.token_price_schedule,
@@ -1962,11 +1859,8 @@ def run_research_plan(plan_path: str | Path, *, output_epoch: str | None = None)
         "error": None,
         "manifest": None,
         "coordinate_reconciliation": reconciliations,
-        "score_epoch": {
-            "runtime_provisional": "runtime-scoring",
-            "thesis_final": plan["constraints"]["scoring_rubric_version"],
-            "final_status": "pending_review",
-        },
+        "evaluation_contract": TASK_CONTRACT,
+        "task_catalog_sha256": plan["constraints"].get("task_catalog_sha256"),
     }
 
     def execution_totals() -> dict[str, Any]:
@@ -2119,9 +2013,7 @@ def _write_epoch_manifest(
             "epoch_id": plan["epoch_id"],
             "plan_sha256": plan.get("plan_sha256"),
             "source_hashes_sha256": plan.get("source_hashes_sha256"),
-            "scoring_profile_sha256": (plan.get("constraints") or {}).get(
-                "scoring_profile_sha256"
-            ),
+            "task_catalog_sha256": (plan.get("constraints") or {}).get("task_catalog_sha256"),
             "policy_epoch_id": (plan.get("policy_epoch") or {}).get("epoch_id"),
             "payload_mode": (plan.get("constraints") or {}).get("payload_mode"),
             "repeats": (plan.get("constraints") or {}).get("repeats"),
@@ -2138,9 +2030,9 @@ def _write_epoch_manifest(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Freeze or run the Chapter 3 declared-block research plan")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    freeze = subparsers.add_parser("freeze-profile", help="re-freeze a pilot profile for a new declared epoch")
+    freeze = subparsers.add_parser("freeze-tasks", help="freeze declared task goals for a prospective epoch")
     freeze.add_argument("--config", default="config.yaml")
-    freeze.add_argument("--candidate-profile", required=True)
+    freeze.add_argument("--task-catalog", required=True)
     freeze.add_argument("--output-epoch", required=True)
     freeze.add_argument("--epoch-id", required=True)
     freeze.add_argument("--repeats", type=int, default=MIN_REPEATS)
@@ -2165,10 +2057,10 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--output-epoch")
     args = parser.parse_args(argv)
     try:
-        if args.command == "freeze-profile":
-            result = freeze_ranking_profile(
+        if args.command == "freeze-tasks":
+            result = freeze_tasks(
                 config_path=args.config,
-                candidate_profile_path=args.candidate_profile,
+                task_catalog_path=args.task_catalog,
                 output_epoch=args.output_epoch,
                 epoch_id=args.epoch_id,
                 repeats=args.repeats,
@@ -2176,7 +2068,7 @@ def main(argv: list[str] | None = None) -> int:
                 fixture_restoration_paths=args.fixture_restoration,
             )
             print(json.dumps({"status": "frozen", **{k: result[k] for k in (
-                "epoch_id", "config_path", "frozen_profile", "frozen_profile_sha256")}}, sort_keys=True))
+                "epoch_id", "config_path", "task_catalog_sha256")}}, sort_keys=True))
             return 0
         if args.command == "plan":
             result = build_research_plan(
@@ -2222,7 +2114,8 @@ __all__ = [
     "SELECTION_TARGET",
     "SOURCE_IDENTITY_VERSION",
     "build_research_plan",
-    "freeze_ranking_profile",
+    "freeze_tasks",
+    "load_task_catalog",
     "load_fixture_restoration",
     "load_research_config",
     "planned_coordinates",
@@ -2236,3 +2129,12 @@ __all__ = [
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def read_historical_plan(path):
+    """Hash-checked read only; no old grader or launch/verify dispatch."""
+    raw = Path(path).read_bytes()
+    plan = json.loads(raw)
+    if plan.get('plan_sha256') != _json_hash({k: v for k, v in plan.items() if k != 'plan_sha256'}):
+        raise ValueError('historical plan content hash mismatch')
+    return {'status': 'historical_read_only', 'source_sha256': sha256(raw).hexdigest(), 'recorded': plan}

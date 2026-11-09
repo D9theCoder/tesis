@@ -623,7 +623,7 @@ def _check_reasoning(config: EngagementConfig) -> DoctorCheck:
     requested: list[str] = []
     settings = [(role_name, *_effective_reasoning(config, role_name))
                 for role_name in sorted(config.llm_runtime.roles)]
-    if config.scoring_mode in {"ai", "both"} and config.scoring_evaluator:
+    if config.scoring_mode == "ai" and config.scoring_evaluator:
         evaluator = config.scoring_evaluator
         settings.append(("scoring_evaluator", str(evaluator.get("reasoning_effort") or "provider-default"),
                          str(evaluator.get("model_profile") or evaluator["provider"]),

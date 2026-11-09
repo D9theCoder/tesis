@@ -715,7 +715,7 @@ class SettingsDrawer(BaseDrawer):
     SECTIONS = (
         ("target", "Target & defaults"), ("model", "API providers"),
         ("chatgpt", "ChatGPT accounts"), ("llm", "LLM runtime"),
-        ("evaluator", "AI evaluator"), ("policy", "Policy & output"),
+        ("evaluator", "AI attribution reviewer"), ("policy", "Policy & output"),
         ("yaml", "Advanced YAML"),
     )
     BINDINGS = [
@@ -850,10 +850,10 @@ class SettingsDrawer(BaseDrawer):
                     yield Button("Edit runtime in YAML", id="settings-edit-runtime", classes="edit-yaml")
                 with Horizontal(id="settings-section-evaluator", classes="settings-section"):
                     with VerticalScroll(id="settings-evaluator-form", classes="settings-form-body"):
-                        yield Label("AI evaluator", classes="section-heading")
-                        yield Static("Configure independent payload review using a saved provider and model.", classes="section-note", markup=False)
+                        yield Label("AI attribution reviewer", classes="section-heading")
+                        yield Static("Configure focused attribution review using a saved provider and model.", classes="section-note", markup=False)
                         with Vertical(id="settings-evaluator-model-card", classes="settings-card"):
-                            yield SettingField("Payload review", ChoiceSelect([("Human", "human"), ("AI", "ai"), ("Human and AI", "both")], value="human", allow_blank=False, id="settings-scoring-mode"), "Who reviews payload evidence.")
+                            yield SettingField("Attribution review", ChoiceSelect([("Human", "human"), ("AI", "ai")], value="human", allow_blank=False, id="settings-scoring-mode"), "Focused review of unresolved successful-path attribution.")
                             yield SettingField("Provider / model", ChoiceSelect([], prompt="Choose a saved model", id="settings-evaluator-provider"), "Use a registered API or ChatGPT model profile.")
                             yield Static("", id="settings-evaluator-details", markup=False)
                             yield SettingField("Codex model ID", Input(placeholder="Use saved model or enter exact ID", id="settings-evaluator-model"), "Optional independent ChatGPT / Codex model selection.", id="settings-evaluator-model-row")
@@ -1368,7 +1368,7 @@ class SettingsDrawer(BaseDrawer):
             if key == "tokens" and not self._evaluator_supports_tokens:
                 value = "Unsupported"
             values.append((label, value))
-        rows = [("Review", {"human": "Human", "ai": "AI", "both": "Human and AI"}.get(mode, "—")),
+        rows = [("Review", {"human": "Human", "ai": "AI"}.get(mode, "—")),
                 ("Provider", info.get("provider")), ("Model", info.get("model")),
                 ("API protocol", info.get("protocol")), *values]
         text = "\n\n".join(f"{label}\n{value or '—'}" for label, value in rows)

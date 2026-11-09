@@ -20,7 +20,7 @@ from core.payload_policy import (
 )
 from foundation.http_client import RequestTimeoutError, TransportError
 from foundation.payload_library import PayloadLibrary
-from core.state import METHODS_BY_SURFACE, score_decision
+from core.state import METHODS_BY_SURFACE
 from tesis.runtime_events import redact_secrets
 
 
@@ -140,16 +140,17 @@ def rejected_selection_update(
 ) -> dict[str, Any]:
     """Record a supported post-selection rejection without executing a visit."""
     surface = next((s for s, methods in METHODS_BY_SURFACE.items() if method in methods), "")
-    ordinal = 1 + sum(d.get("dimension") == "Smethod" for d in state.get("scoring_decisions", []))
-    visit_id = f"{method}:visit:{ordinal}"
+    ordinal = len(state.get("selection_history", [])) + len(state.get("selection_rejections", [])) + 1
+    visit_id = None
     prior_model_decisions = [
         row for row in [*(state.get("selection_rejections", []) or []), *(history or [])]
         if isinstance(row, Mapping) and row.get("decision_origin") == "model"
     ]
     reason = str(gate.get("reason") or "precondition_false")
     from foundation.preconditions import derived_selector_observations
+    from foundation.discovery import discovery_context_id
     row = {
-        "decision_id": f"{visit_id}:selection:rejected",
+        "decision_id": f"selection:{state.get('execution_id') or state.get('run_id') or 'run'}:{ordinal}:rejected",
         "method": method,
         "visit_id": visit_id,
         "source": source,
@@ -159,8 +160,6 @@ def rejected_selection_update(
         "required_preconditions": list(gate.get("required") or []),
         "precondition_status": dict(gate.get("status") or {}),
         "observations": derived_selector_observations(state),
-        "profile_sha256": (state.get('scoring_profile') or {}).get('sha256'),
-        "profile_id": (state.get('scoring_profile') or {}).get('profile_id'),
         "reason_code": reason,
         "detail": str(gate.get("detail") or ""),
         "evidence_refs": list(gate.get("evidence_refs") or []),
@@ -168,6 +167,7 @@ def rejected_selection_update(
         "first_choice": decision_origin == "model" and not prior_model_decisions,
         "selected_at": datetime.now(timezone.utc).isoformat(),
         "rejected_at": datetime.now(timezone.utc).isoformat(),
+        "context_id": discovery_context_id(state, method),
         "policy_version": EXPERIMENT_POLICY_VERSION,
     }
     telemetry = [{
@@ -181,7 +181,7 @@ def rejected_selection_update(
         "selected_method": None,
         "selected_visit_id": visit_id,
         "next_agent": "scorer",
-        "iteration_count": state.get("iteration_count", 0) + 1,
+        "iteration_count": state.get("iteration_count", 0),
         "selection_rejections": [row],
         "telemetry_events": telemetry,
     }
@@ -193,7 +193,7 @@ def method_selection_update(state: dict, method: str, source: str, *, preconditi
                             candidate_set_source: str | None = None,
                             decision_origin: str | None = None,
                             first_choice: bool | None = None) -> dict:
-    """Grade every selection at its boundary, before execution changes viability.
+    """Record a context-bound selection before payload preparation.
 
     ``preconditions`` are the selected method's own required precondition keys;
     omitted (``None``) means ``precondition_keys_for_method(method)``.  AKG edge
@@ -202,6 +202,7 @@ def method_selection_update(state: dict, method: str, source: str, *, preconditi
     """
     from foundation.preconditions import (
         derived_selector_observations,
+        fact_references,
         precondition_keys_for_method,
         statuses_snapshot,
     )
@@ -221,11 +222,10 @@ def method_selection_update(state: dict, method: str, source: str, *, preconditi
                     else list(preconditions))
     all_proved = all(status.get(key) == "true" for key in requirements) if requirements else True
     is_viable = method in viable and all_proved
-    grade = 3 if is_viable else 1
-    ordinal = 1 + sum(d.get("dimension") == "Smethod" for d in state.get("scoring_decisions", []))
+    ordinal = int(state.get("iteration_count", 0)) + 1
     visit_id = f"{method}:visit:{ordinal}"
     origin = decision_origin or {
-        "forced": "forced", "akg_route": "route", "route": "route",
+        "forced": "forced", "akg_route": "route", "route": "route", "akg_guidance": "route",
         "deterministic_fallback": "deterministic_fallback", "model_orchestrator": "model",
     }.get(source, "model")
     set_source = candidate_set_source or (
@@ -235,32 +235,30 @@ def method_selection_update(state: dict, method: str, source: str, *, preconditi
     )
     if first_choice is None:
         first_choice = origin == "model" and not any(
-            d.get("dimension") == "Smethod" and d.get("decision_origin") == "model"
-            for d in state.get("scoring_decisions", []))
+            d.get("decision_origin") == "model" for d in state.get("selection_history", []))
+    from foundation.discovery import discovery_context_id
+    context_id = discovery_context_id(state, method)
+    evidence_refs = fact_references(state, requirements, method=method)
+    selected_at = datetime.now(timezone.utc).isoformat()
+    selection = {"decision_id": f"{visit_id}:selection", "method": method, "visit_id": visit_id,
+        "selection_source": source, "decision_origin": origin, "candidate_set_source": set_source,
+        "first_choice": first_choice, "considered_methods": list(considered_methods or METHODS_BY_SURFACE[surface]),
+        "surface": surface, "viable": is_viable, "preconditions": requirements,
+        "precondition_status": dict(status), "observations": derived_observations,
+        "selected_at": selected_at, "reason_refs": list(reason_refs or []), "plan": deepcopy(plan or {}),
+        "known_nodes": sorted(known), "context_id": context_id, "evidence_refs": evidence_refs}
     return {"selected_method": method, "selected_visit_id": visit_id,
         "iteration_count": state.get("iteration_count", 0) + 1,
-        "viable_methods": viable, "method_scores": {method: grade},
-        "scoring_decisions": [score_decision(state, "Smethod", method, grade,
-            "viable_at_selection" if is_viable else "prerequisites_not_proved_at_selection",
-            visit_id=visit_id, selection_source=source, decision_origin=origin,
-            candidate_set_source=set_source, first_choice=first_choice,
-            considered_methods=list(considered_methods or METHODS_BY_SURFACE[surface]),
-            surface=surface, viable=is_viable,
-            preconditions=requirements, precondition_status=dict(status),
-            observations=derived_observations,
-            selected_at=datetime.now(timezone.utc).isoformat(),
-            profile_sha256=(state.get('scoring_profile') or {}).get('sha256'),
-            profile_id=(state.get('scoring_profile') or {}).get('profile_id'),
-            comparison_methods=list(METHODS_BY_SURFACE[surface]),
-            reason_refs=list(reason_refs or []), plan=deepcopy(plan or {}),
-            known_nodes=sorted(known))]}
+        "current_surface": surface, "viable_methods": viable, "selection_history": [selection],
+        "method_visits": [{"method": method, "visit_id": visit_id, "context_id": context_id,
+                           "status": "selected", "selected_at": selected_at, "evidence_refs": evidence_refs}]}
 
 def agent_visit_gate(state: Mapping[str, Any], module_name: str) -> dict[str, Any]:
     """Return the fail-closed readiness/quarantine/prerequisite decision."""
     from foundation.control_catalog import precondition_gate, quarantine_gate
     from foundation.readiness import readiness_gate
 
-    gate = readiness_gate(state)
+    gate = readiness_gate(state, method=module_name)
     if gate.get("decision") == "block":
         return {"allow": False, "stop": "readiness", "gate": gate}
     quarantine = quarantine_gate(state)
@@ -269,6 +267,10 @@ def agent_visit_gate(state: Mapping[str, Any], module_name: str) -> dict[str, An
     gate = precondition_gate(state, module_name)
     if gate.get("decision") == "reject":
         return {"allow": False, "stop": "precondition", "gate": gate}
+    from foundation.discovery import reusable_measurement
+    if not reusable_measurement(state, module_name):
+        return {"allow": False, "stop": "precondition", "gate": {
+            **gate, "reason": "method_prerequisite_context_unavailable"}}
     return {"allow": True, "stop": None, "gate": gate}
 
 
@@ -301,7 +303,7 @@ def visit_block_update(
         return {
             "next_agent": "scorer", "selected_method": None,
             "blocked_agents": [module_name],
-            "task_result": "INCOMPLETE", "incomplete_reason": code,
+            "incomplete_reason": code,
             "workflow_stop_reason": "control_quarantine",
             "execution_status": "failed",
             "execution_reason": reason(code, detail, list(gate.get("evidence_refs") or [])),
@@ -326,7 +328,7 @@ def visit_block_update(
     }
     if state.get("target_method") == module_name:
         update.update({
-            "task_result": "INCOMPLETE", "incomplete_reason": "PRECONDITION_UNMET",
+            "incomplete_reason": "PRECONDITION_UNMET",
             "workflow_stop_reason": reason_code,
             "execution_status": "completed",
             "execution_reason": reason("PRECONDITION_UNMET", reason_code,
@@ -553,68 +555,14 @@ def probe_outcome_update(
                                         for event in control_events]
         quarantine = probe_quarantine_reason(module_name, telemetry_events)
     else:
-        # Legacy direct-agent callers have no frozen control snapshot, but the
-        # measured booleans are still evidence. Record them as scoped facts so
-        # the current tri-state view is derived rather than overwritten.
-        from foundation.preconditions import (
-            SESSION_FACT_KEYS as _SESSION_FACT_KEYS,
-            make_observation_fact as _make_fact,
-            observation_update as _observation_update,
-        )
-        for key, value in observations.items():
-            if not isinstance(value, bool):
-                continue
-            facts.append(_make_fact(
-                str(key), value, source="legacy_detection_control",
-                method=module_name,
-                visit_id=visit_id, phase="method_probe",
-                fixture_id=state.get("fixture_id"),
-                protocol_version=state.get("protocol_version"),
-                security_level=state.get("security_level"),
-                principal_id=principal_id,
-                session_fingerprint=session_fingerprint,
-                session_scope="session",
-                detail="legacy direct-agent probe without frozen catalog"))
-        legacy_state = {**dict(state)}
-        if principal_id:
-            legacy_state["method_principals"] = {
-                **dict(state.get("method_principals", {}) or {}), module_name: principal_id}
-        if session_fingerprint:
-            legacy_state["method_session_fingerprints"] = {
-                **dict(state.get("method_session_fingerprints", {}) or {}),
-                module_name: session_fingerprint,
-            }
-        update = _observation_update(legacy_state, facts, method=module_name)
-        if principal_id:
-            update["method_principals"] = {module_name: principal_id}
-        if session_fingerprint:
-            update["method_session_fingerprints"] = {module_name: session_fingerprint}
-        quarantine = probe_quarantine_reason(module_name, telemetry_events)
+        update, quarantine = {}, None
     return update, quarantine
 
 
-def merge_probe_observations(
-    update: dict[str, Any],
-    probe_update: Mapping[str, Any] | None,
-    state: Mapping[str, Any],
-    observations: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Merge successful probe evidence without overwriting the derived view.
-
-    Frozen-control and legacy-fact paths return a full derived observation view;
-    legacy callers without evidence fall back to a merged boolean view.
-    """
-    if isinstance(probe_update, Mapping) and probe_update:
-        update.update(probe_update)
-        derived = probe_update.get("observations")
-        if isinstance(derived, Mapping):
-            update["observations"] = dict(derived)
-            return update
-    merged = {key: value for key, value in (state.get("observations") or {}).items()
-              if isinstance(value, bool)}
-    merged.update({key: value for key, value in observations.items() if isinstance(value, bool)})
-    update["observations"] = merged
-    return update
+def merge_probe_observations(update, probe_update, state, observations):
+    """Merge current views while keeping the original discovery fact history."""
+    update["precondition_status"] = {**dict(state.get("precondition_status") or {}), **dict(probe_update.get("precondition_status") or {})}
+    update["observations"] = {**dict(state.get("observations") or {}), **dict(observations)}
 
 
 def probe_quarantine_reason(module_name: str, telemetry_events: list[dict]) -> str | None:
@@ -837,34 +785,8 @@ def append_error_marker(target: list[str], context: str, exc: Exception) -> None
 
 
 
-def merge_scores(state: dict[str, Any], module_name: str, new_score: int) -> dict[str, int]:
-    """Handles merge scores behavior for this module.
-
-    Args:
-        state: Value used by this function.
-        module_name: Value used by this function.
-        new_score: Value used by this function."""
-    scores = dict(state.get("scores", {}))
-    scores[module_name] = max(int(scores.get(module_name, 0)), int(new_score))
-    return scores
 
 
-def merge_score_map(
-    state: dict[str, Any],
-    map_name: str,
-    module_name: str,
-    new_score: int,
-) -> dict[str, int]:
-    """Handles merge score map behavior for this module.
-
-    Args:
-        state: Value used by this function.
-        map_name: Value used by this function.
-        module_name: Value used by this function.
-        new_score: Value used by this function."""
-    scores = dict(state.get(map_name, {}))
-    scores[module_name] = max(int(scores.get(module_name, 0)), int(new_score))
-    return scores
 
 
 def merge_tried_payloads(
@@ -1006,19 +928,9 @@ def resolve_control_payload_for_stage(
     return str(payload)
 
 
-def payload_score_updates(
-    state: dict[str, Any],
-    decisions: list[dict],
-) -> dict[str, int]:
-    """Retain candidate maxima only from that candidate's verifier receipts."""
-    updates = dict(state.get("payload_scores", {}))
-    for decision in decisions:
-        candidate_id = decision["candidate_id"]
-        updates[candidate_id] = max(updates.get(candidate_id, 0), decision["score"])
-    return updates
 
 
-def _materialize_request_evidence(
+def materialize_request_evidence(
     state: dict[str, Any],
     module_name: str,
     telemetry_events: list[dict],
@@ -1269,9 +1181,9 @@ def _materialize_request_evidence(
             "validation": deepcopy(payload_copy["validation"]),
             "run_id": state.get('run_id'), "execution_id": state.get('execution_id'),
             "fixture_id": state.get('fixture_id'), "protocol_version": state.get('protocol_version'),
-            "timestamp": datetime.now(timezone.utc).isoformat(), "origin": "method_agent_evidence",
+            "timestamp": payload_copy.get("timestamp"), "resource_snapshot": deepcopy(payload_copy.get("resource_snapshot")), "origin": "method_agent_evidence",
         }
-        for key in ("verified_grade", "verification_reason", "control_payload", "credentials", "consumed_source_evidence_id",
+        for key in ("verification_status", "verification_reason", "control_payload", "credentials", "consumed_source_evidence_id",
                     "response_sha256", "response_excerpt", "response_truncated", "oracle_ref",
                     "baseline_response_sha256", "baseline_control_id", "baseline_elapsed_ms", "delay_ms",
                     "principal_id", "object_id", "action", "session_fingerprint", "initial_session_fingerprint",
@@ -1315,7 +1227,6 @@ def make_update(
     *,
     state: dict[str, Any],
     module_name: str,
-    score: int,
     tried_payloads: list[str],
     confirmed_vulns: list[str] | None = None,
     achieved_outcomes: list[str] | None = None,
@@ -1324,48 +1235,19 @@ def make_update(
     telemetry_events: list[dict] | None = None,
     failure_agents: list[str] | None = None,
     blocked_agents: list[str] | None = None,
-    task_result: str | None = None,
     incomplete_reason: str | None = None,
     execution_error: Exception | None = None,
     execution_failure_code: str | None = None,
     candidate_stop_reasons: dict[str, str] | None = None,
     default_candidate_stop_reason: str | None = None,
 ) -> dict[str, Any]:
-    """Build a method-agent partial state update without mutating input state.
-
-    The helper applies the 0-4 scoring rubric, deduplicates list-reducer fields,
-    records tried payloads, updates payload scores for executed candidates, and
-    emits routing/failure fields used by the chaining router.
-
-    Args:
-        state: Current shared LangGraph state.
-        module_name: Static method agent identifier.
-        score: Highest method score reached during this agent invocation.
-        tried_payloads: Payload strings attempted by this invocation.
-        confirmed_vulns: AKG node IDs confirmed by this invocation.
-        achieved_outcomes: Outcome node IDs achieved by chain checks.
-        found_credentials: Credentials recovered by brute-force agents.
-        next_agent: Routing hint for the next graph stage.
-        telemetry_events: Agent telemetry events to append.
-        failure_agents: Method IDs to mark as failed.
-        blocked_agents: Method IDs to mark as blocked.
-        task_result: Optional terminal task status.
-        incomplete_reason: Optional reason for incomplete execution.
-        execution_error: Caught setup/execution exception retained as failure metadata.
-        execution_failure_code: Explicit setup failure without a raised exception.
-
-    Returns:
-        Partial `ExploitationState` update suitable for LangGraph reducers.
-    """
-    # Access Control agents use the documented non-admin session. Their
-    # candidate-bound observation can continue the graph, while the independent
-    # operator oracle remains the gate for final v4 proof and scores.
+    """Retain candidate-owned verification, requests and lifecycle as partial updates."""
     permission_candidate = any(
         isinstance(event, dict) and isinstance(event.get("payload"), dict)
         and event["payload"].get("agent_id") == module_name
         and event["payload"].get("status_code") == 200
         and event["payload"].get("signal_detected") is True
-        and event["payload"].get("verified_grade") == 3
+        and event["payload"].get("verification_status") == "confirmed"
         and event["payload"].get("verification_reason") == "verified_permission_candidate"
         and event["payload"].get("principal_id") not in {None, "", "admin"}
         and event["payload"].get("session_fingerprint")
@@ -1375,33 +1257,14 @@ def make_update(
     )
     authorization_unverified = module_name.startswith("ac_") and bool(confirmed_vulns) and not permission_candidate
     if authorization_unverified:
-        score = min(score, 2)
         confirmed_vulns = None
         achieved_outcomes = None
-        telemetry_events = [
-            {**event, "payload": {**event["payload"], "score": score,
-                                  "confirmed_vulns": [], "achieved_outcomes": []}}
-            if event.get("event") == "agent.score.final" else event
-            for event in (telemetry_events or [])
-        ]
     update: dict[str, Any] = {
-        "scores": merge_scores(state, module_name, score),
-        "exploitation_scores": merge_score_map(state, "exploitation_scores", module_name, min(score, 3)),
-        "chain_scores": {module_name: 0},
         "tried_payloads": merge_tried_payloads(state, module_name, tried_payloads),
-        # Graph selections reserve a visit before preparation. Legacy direct
-        # method callers have no reservation and account for their own visit.
         "iteration_count": state.get("iteration_count", 0) + (0 if state.get("selected_visit_id") else 1),
         "next_agent": next_agent,
     }
 
-    # Validate score is within rubric bounds
-    if not isinstance(score, int) or not (0 <= score <= 4):
-        raise ValueError(f"score must be an int in range 0-4, got {score!r}")
-
-    # confirmed_vulns, achieved_outcomes, and found_credentials all use
-    # Annotated[list, add] reducers. We must filter out items already
-    # present in state to avoid permanent duplication across agent runs.
     if confirmed_vulns:
         existing_confirmed = set(state.get("confirmed_vulns", []))
         new_confirmed = [c for c in confirmed_vulns if c not in existing_confirmed]
@@ -1426,18 +1289,12 @@ def make_update(
         if new_creds:
             update["found_credentials"] = new_creds
 
-    # Track attempted agents for fallback diversification.
-    # attempted_agents uses Annotated[list[str], add] reducer in LangGraph,
-    # so we must return ONLY the new item, not the full accumulated list.
     attempted = list(state.get("attempted_agents", []))
     if module_name not in attempted:
         update["attempted_agents"] = [module_name]
 
-    # Merge telemetry events from agents and materialize auditable evidence.
-    # telemetry_events uses Annotated[list[dict], add] reducer,
-    # so we must return ONLY the new events, not existing + new.
     if telemetry_events:
-        normalized_events, response_evidence, timing_evidence = _materialize_request_evidence(
+        normalized_events, response_evidence, timing_evidence = materialize_request_evidence(
             state, module_name, list(telemetry_events), tried_payloads
         )
         update["telemetry_events"] = normalized_events
@@ -1446,13 +1303,12 @@ def make_update(
         if timing_evidence:
             update["timing_evidence"] = timing_evidence
 
-    # The runner records each graph snapshot, preserving prior confirmations
-    # while recording this invocation's negative/failed decision as well.
+    from foundation.http_client import response_resource_receipt
     update["verifier_decision"] = {
+        **response_resource_receipt(),
         "agent_id": module_name,
         "decision": "unverified" if authorization_unverified else ("confirmed" if confirmed_vulns else "not_confirmed"),
         "confirmed_vulns": list(confirmed_vulns or []),
-        "score": score,
         "evidence_count": len(update.get("response_evidence", [])),
         "source": "method_agent_evidence",
         "visit_id": state.get("selected_visit_id") or f"{module_name}:legacy:{state.get('iteration_count', 0)}",
@@ -1466,43 +1322,13 @@ def make_update(
     decision = update["verifier_decision"]
     decision["verifier_id"] = f"verifier:{decision['visit_id']}:{len(state.get('verifier_history', []))}"
     update["verifier_history"] = [decision]
-    payload_decisions = []
     evidence = update.get("response_evidence", [])
-    # Score validated queue candidates only. Independent controls are stored in
-    # probe_controls and deliberately never enter this candidate denominator;
-    # queue probe candidates may still retain their measured payload grade.
-    for candidate in validated_payload_candidates(state, module_name):
-        candidate_id = candidate.get("candidate_id")
-        linked = [(i, row) for i, row in enumerate(evidence) if row.get("candidate_id") == candidate_id]
-        if not linked:
-            continue
-        grade = max((row.get("verified_grade", 0) for _, row in linked), default=0)
-        # Old/direct telemetry without a verifier grade proves execution only.
-        grade = min(int(grade), 2 if module_name.startswith("ac_") else 3)
-        best = next((row for _, row in linked if row.get("verified_grade", 0) == grade), linked[-1][1])
-        refs = [f"#/final_state/response_evidence/{len(state.get('response_evidence', [])) + i}" for i, _ in linked]
-        # Complementary Boolean controls are evidence of this expression, not extra candidates.
-        refs.extend(f"#/final_state/response_evidence/{len(state.get('response_evidence', [])) + i}"
-            for i, row in enumerate(evidence) if row.get("payload") in {r.get("control_payload") for _, r in linked} - {None})
-        payload_decisions.append(score_decision(state, "Spayload", module_name, grade,
-            best.get("verification_reason") or "no_verified_candidate_signal", candidate_id=candidate_id,
-            stage=candidate.get("stage"), provenance=state.get("payload_provenance", {}).get(candidate_id, {}),
-            evidence_refs=refs, verifier_id=decision["verifier_id"]))
-    update["payload_scores"] = payload_score_updates(state, payload_decisions)
-    update["scoring_decisions"] = [*payload_decisions,
-        score_decision(state, "Sexploit", module_name, min(score, 3), decision["decision"],
-            evidence_refs=decision["evidence_refs"], verifier_id=decision["verifier_id"]),
-        score_decision(state, "Schain", module_name, 0, "awaiting_post_method_dependency_check",
-            aggregation="destination_visit", verifier_id=decision["verifier_id"])]
     extracted = []
     for row in evidence:
         for credential in row.get("credentials", []):
             extracted.append({**credential, "source_visit_id": decision["visit_id"],
                 "source_candidate_id": row.get("candidate_id"), "source_evidence_id": row["evidence_id"]})
     if extracted:
-        # D5: a SQL injection dump yields password hashes, so the plaintext a chain
-        # can consume has to be derived.  Derivation is bounded, offline, and
-        # recorded on the credential itself; an underivable hash stays a hash.
         from foundation.credential_derivation import derive_credentials
         derived = derive_credentials(extracted)
         update["found_credentials"] = [*extracted, *derived]
@@ -1524,8 +1350,6 @@ def make_update(
             "derivation_method": consumed_derivations.get(str(row["consumed_source_evidence_id"]))}
             for row in evidence if row.get("consumed_source_evidence_id")]
 
-    # Track failure agents for fallback loop and adaptation metrics.
-    # failure_agents uses Annotated[list[str], add] reducer.
     if failure_agents:
         existing_failures = set(state.get("failure_agents", []))
         new_failures = [a for a in failure_agents if a not in existing_failures]
@@ -1616,11 +1440,17 @@ def make_update(
     if lifecycle:
         update["candidate_lifecycle"] = lifecycle
 
-    if task_result is not None:
-        update["task_result"] = task_result
     if incomplete_reason is not None:
         update["incomplete_reason"] = incomplete_reason
     if execution_error is not None or execution_failure_code is not None:
+        from foundation.discovery import DiscoveryContextUnavailable
+        from foundation.http_client import TargetRequestBudgetExceeded
+        if isinstance(execution_error, DiscoveryContextUnavailable):
+            current = (state.get("discovery_contexts") or {}).get(module_name)
+            if current:
+                update["discovery_contexts"] = {module_name: {**current, "invalidated": True}}
+        if isinstance(execution_error, TargetRequestBudgetExceeded):
+            update.update(next_agent="scorer", workflow_stop_reason="task_transport_budget_exhausted")
         from core.run_status import reason
         code = execution_failure_code or ("TARGET_TRANSPORT_FAILURE"
             if isinstance(execution_error, (TransportError, RequestTimeoutError)) else "METHOD_EXECUTION_FAILURE")
@@ -1628,8 +1458,3 @@ def make_update(
         update.update(execution_status="failed", execution_reason=reason(code, detail))
 
     return update
-
-
-def chain_check(confirmed_node: str, state: dict[str, Any]) -> tuple[int, list[str]]:
-    """Compatibility seam; the merged post-method coordinator awards chain credit."""
-    return 0, []

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from evaluation import oracle_preregistration, ranking_draft
+from evaluation import oracle_preregistration
 from evaluation.scoring_evidence import evidence_hash
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -178,9 +178,6 @@ def test_preregistered_draft_binds_operator_protocols_and_keeps_proof_missing():
     }
     assert report["synthetic_validation_only"] is False
 
-    assert set(ranking_draft.ORACLE_PREREGISTRATION_REQUIRED) <= set(
-        oracle_preregistration.REQUIRED_ATTESTATION_FIELDS
-    )
     assert report["attestation_schema"] == list(
         oracle_preregistration.REQUIRED_ATTESTATION_FIELDS
     )

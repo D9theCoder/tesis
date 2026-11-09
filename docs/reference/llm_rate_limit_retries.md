@@ -1,5 +1,7 @@
 # LLM rate-limit retries
 
+**Current evaluation:** Task outcome, focused attribution and separate chain/resources use the [canonical policy](summary_en.md). Provider/authentication/containment contracts below remain applicable.
+
 The shared LLM runtime retries transient rate limits for orchestrator and
 payload-generator calls automatically. Defaults are three retries after the
 initial dispatch, with waits of 10, 20, and 40 seconds plus up to one second of

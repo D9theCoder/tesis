@@ -149,7 +149,10 @@ class ArtifactCatalog:
         kind, schema = record.get("artifact_type"), record.get("schema_version")
         if kind == "experiment_manifest":
             return "manifest"
-        if kind in {"thesis_score_receipt", "thesis_review_status"}:
+        if record.get("contract") == "task-assessment-receipt" or (
+            isinstance(record.get("telemetry"), list)
+            and (record.get("epoch_binding") or {}).get("contract") == "task-epoch-binding"
+        ) or kind in {"thesis_score_receipt", "thesis_review_status"}:
             return "review"
         if read_contract(schema, 'matrix-execution') or kind == "matrix_aggregate":
             return "matrix" if isinstance(record.get("runs"), list) else None

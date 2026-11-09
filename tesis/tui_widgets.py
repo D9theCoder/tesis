@@ -318,10 +318,10 @@ def execution_summary(config: Any, *, mode: str = "single", details: bool = Fals
         ("", "\nLimits & output"),
         ("Budget", f"{config.candidate_budget} candidates · {config.iterations} iterations"),
         ("Stop policy", config.stop_policy),
-        ("Scoring", f"{config.scoring_mode} · {config.scoring_rubric_version}"),
+        ("Attribution review", f"{config.scoring_mode} · {config.evaluation_contract}"),
     ])
     evaluator = getattr(config, "scoring_evaluator", {}) or {}
-    if config.scoring_mode in {"ai", "both"}:
+    if config.scoring_mode == "ai":
         evaluator_id = evaluator.get("model_profile") or evaluator.get("provider", "")
         evaluator_model = models.get(evaluator_id)
         if evaluator_model is None or evaluator.get("adapter"):

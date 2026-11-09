@@ -1,43 +1,41 @@
 # TESIS
 
-LLM-assisted autonomous penetration-testing experiments for an authorized DVWA sandbox. The framework is restricted to SQL injection, access control, and brute force, with a static payload-aware Attack Knowledge Graph and fixed method agents.
-
-## Quick start
+LLM-assisted penetration-testing experiments for an authorized DVWA sandbox.
+Scope is SQL injection, access control and brute force, using fixed method
+agents, approved bounded discovery tools and a static payload-aware AKG.
 
 From the repository root:
 
 ```bash
 uv sync
-uv run tesis run
+.venv/bin/python -m tesis run
 ```
 
-This opens mission control and reads the repository-root `config.yaml`. Use `uv run tesis run --dry-run` for local configuration checks. See the [usage guide](guide.md) for headless runs, Doctor, and detailed operation; see [architecture](docs/reference/architecture.md) and [methodology and artifact schema](docs/reference/summary_en.md) for research references. Scoped validation guidance is in [AGENTS.md](AGENTS.md).
+Mission control reads `config.yaml`. Local configuration/graph/static-payload
+preflight is `.venv/bin/python -m tesis run --dry-run --config config.yaml`.
+Headless execution uses `run --headless --mode single|matrix --config PATH` and
+requires its own target/provider authorization. See [usage](guide.md),
+[architecture](docs/reference/architecture.md), [English methodology](docs/reference/summary_en.md),
+[metodologi Indonesia](docs/reference/summary_id.md) and [AGENTS.md](AGENTS.md).
 
-To use an eligible ChatGPT subscription, see [Sign in with ChatGPT](docs/reference/sign_in_with_chatgpt.md).
-The optional `openai_codex_auth` provider has its own browser sign-in and a TUI
-model selector populated from the account's current OpenAI catalog.
+Current evaluation uses frozen `task_spec`/`task_catalog` inputs and one compact
+`task_result`: outcome 0/1/null, attribution, qualified success and task-specific
+chain results. Default diagnostic tasks do not assert fixture feasibility.
+Resources retain actual model/route, tokens/cache quantities, physical/logical
+requests/time, compatible cost identity and independent availability. Reports
+preserve unsuccessful/unstarted/unresolved repeats and separate reviewer overhead.
 
-For multiple API providers and models, open **Settings → Model profile → Add API
-provider**. Configure Responses, Chat Completions, or Anthropic Messages, fetch
-and select models, and save API keys to `.env`. See the
-[provider setup guide](docs/reference/api_providers.md).
+Settings retain provider/model registration, per-role inheritance and independent
+human/AI focused attribution review. Use [API providers](docs/reference/api_providers.md)
+or the separate [ChatGPT sign-in flow](docs/reference/sign_in_with_chatgpt.md).
+Results show lifecycle separately from task achievement. Focused review addresses
+only unresolved successful-path attribution; browsing does not create receipts.
 
-## Mission control quick reference
+`python -m tesis export-observer` reads explicit saved source/review roots without
+executing experiments or reviews. Historical artifacts, frozen inputs, Hanging
+acceptance records and DOCX are unchanged; recorded grading is read-only data.
+See [current status](docs/reference/current-status.md) and the
+[implementation tracker](docs/completed/prerequisite-evaluation-revamp/IMPLEMENTATION_TRACKER.md).
 
-Mission control requires a TTY of at least 60x18. At 120x24 or wider, pipeline, coordinates, and evidence are visible together; smaller layouts collapse panes into drawers.
-
-Press `/`, `:`, or Ctrl+P to open the command launcher. `/run` and `/matrix` open the guided launcher; Review freezes the request and is the only step with Start. Available commands include `run`, `matrix`, `plan`, `cancel`, `coordinates`, `evidence`, `failure`, `trace`, `doctor`, `results`, `settings`, `export`, `about`, `help`, and `quit`.
-
-Keys: `r` single run; `m` matrix; `p` plan; `d` Doctor; `1`/`2`/`3` pipeline/coordinates/evidence; Tab changes focus; Enter inspects; `?` shows help; `q` quits while idle. Ctrl+C requests cancellation; after the active LLM or HTTP call returns, no later graph or matrix work is scheduled. Press Ctrl+C again to close if an active call is stuck.
-
-## Results and artifact identity
-
-The results drawer reads historical and current JSON artifacts, ignores malformed files, supports metadata filters, and offers triage export (`Export JSON` writes `tui-results-export.json`). Historical artifacts are read without rewriting; existing flat artifacts remain untouched.
-
-Each new execution records:
-
-- `execution_id`: unique physical artifact identity and filename.
-- `run_id`: stable logical experiment coordinate retained for analysis.
-- `config_fingerprint`: secret-free hash of effective experiment setup, excluding timestamps, output paths, execution identity, and repeat index.
-
-Repeated fingerprints are marked `SAME CONFIG ×N`. New TUI and headless runs are grouped under `results/runs` in `single-run-YYYY-MM-DD` or `matrix-YYYY-MM-DD` directories. Each matrix folder contains one coordinate folder per run and an `experiment.manifest.json` index; same-day collisions receive a numeric suffix.
+Validation follows the requested scope. E2E, including mocked E2E, is opt-in;
+implementation/unit work does not authorize a study or live target/provider calls.

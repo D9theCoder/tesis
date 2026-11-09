@@ -1,501 +1,225 @@
-# Technical Thesis Summary
+# TESIS methodology and artifact contract
 
-This document defines the enduring research design and runtime contracts.
-The ground truth for methodology is
-[reconciled Chapter 3](../docx/bab-3-reconciled-2026-10-29.docx), especially
-Tables 3.2-3.11. Read its manual/human scorer references with the owner's
-clarification: that rubric-based reviewer may be a human or an AI scorer,
-interchangeably. This changes the reviewer, not the rubric or evidence required.
-Implementation details belong in [architecture](architecture.md); dated codebase
-status, experiment results, and open gaps belong in [current status](current-status.md).
-Read status or past artifacts only when relevant to the task. Maintenance and
-verification scope follow [AGENTS.md](../../AGENTS.md#maintenance-scope-and-completion).
+This reference describes the authorized task-evaluation implementation. The
+unchanged Chapter 3 DOCX and dated grading campaigns remain historical records.
+Implementation and unit evidence do not establish a successful DVWA/provider
+run, fixture feasibility or a completed research study. See the [active tracker](../completed/prerequisite-evaluation-revamp/IMPLEMENTATION_TRACKER.md)
+and [historical reference snapshot](../hanging/prerequisite-evaluation-reference-archive-2026-11-09/README.md).
 
-## 1. Fixed Scope
+## 1. Fixed scope
 
-- Target: an authorized, contained DVWA sandbox; security levels low, medium, high.
-- Surfaces: SQL Injection, Access Control, and Brute Force; nine fixed methods.
-- Primary comparison: `linear_hybrid` versus `akg_guided_hybrid`, both using
-  hybrid payloads. Model variation is a separate comparison under matched settings.
-- Model comparison requires at least two models, including a commercial SOTA
-  model and an open-source or open-weight model; do not infer cross-model findings
-  from a single-model campaign.
-- AKG: static, predefined, prevalidated, and payload-aware. The LLM may select
-  methods and propose constrained candidates, never generate agents or graph topology.
-- Other surfaces, credential stuffing, CAPTCHA bypass, and external targets are
-  excluded. Enforce target scope in payload validation and on every HTTP/redirect hop.
-- Manual scoring means artifact-based rubric review by either a human or an AI
-  scorer. Neither requires a second reviewer of the other type. Record the
-  reviewer's identity/type and rubric; review does not replace automatic validation.
+TESIS evaluates only an authorized, configured DVWA sandbox. Supported methods:
 
-## 2. Technical Responsibilities
-
-| Layer | Responsibility |
+| Surface | Methods |
 | --- | --- |
-| Sandbox | DVWA endpoints, forms, sessions, inputs, and responses |
-| Workflow | Stateful execution graph, shared state, routing, and termination |
-| AKG | Method prerequisites, payload profiles, outcomes, and permitted chains |
-| Method agents | Fixed implementations that execute and verify a selected method |
-| Shared tools | Reconnaissance, HTTP/sessions, payload preparation and validation |
-| Model integration | Provider access, compact prompts, structured output, bounded retries |
-| Evaluation | Evidence-based scoring, compatible comparisons, and artifact reporting |
+| SQL injection | `sqli_union`, `sqli_error`, `sqli_boolean_blind`, `sqli_time_blind` |
+| Access control | `ac_idor`, `ac_vertical_escalation`, `ac_force_browse` |
+| Brute force | `bf_dictionary`, `bf_spray` |
 
-Chapter 3's technical design uses Python, NetworkX DiGraph, LangGraph, a provider
-abstraction, httpx, BeautifulSoup, YAML, and TypedDict/state reducers. Table 3.1
-records the thesis's technology/version baseline; installed versions, UI controls,
-and subsequent implementation changes belong in architecture and current status.
+Every request and redirect hop stays inside the configured target/same-host
+allowlist. Both payload validation and the HTTP client enforce containment.
+The model cannot add a target, method or attack surface. Authentication,
+permission and session controls remain independently grounded.
 
-## 3. Runtime Architecture
+## 2. Technical responsibilities
 
-```text
-recon -> orchestrator -> payload_candidate_builder -> payload_validator
-payload_validator -> selected method agent -> chaining_router
-payload_validator -> chaining_router or scorer (when execution cannot proceed)
-chaining_router -> orchestrator, payload_candidate_builder, or scorer
-scorer -> END
-```
-
-The orchestrator selects; method agents execute. Verification occurs inside the
-method agents, not in a separate verifier node. Nodes return partial state updates
-without mutating input. Observations and evidence history remain monotonic and scoped
-to method, visit, candidate, identity, and fixture as applicable.
-
-## 4. AKG Technical Model
-
-Nodes represent entry points, surfaces, methods, confirmations, and enabling
-outcomes. Edges represent discovery, availability, confirmation, aggregation,
-outcomes, and chains. A chain edge declares `is_chain`, `preconditions`,
-`target_agent`, and `priority`.
-
-### 4.3 Method Coverage
-
-| Surface        | Method node              | Agent                          | Main precondition                |
-| -------------- | ------------------------ | ------------------------------ | -------------------------------- |
-| SQL Injection  | `sqli_union`             | `sqli_union_agent`             | `union_select_possible`          |
-| SQL Injection  | `sqli_error`             | `sqli_error_agent`             | `error_messages_enabled`         |
-| SQL Injection  | `sqli_boolean_blind`     | `sqli_boolean_blind_agent`     | `response_diff_detectable`       |
-| SQL Injection  | `sqli_time_blind`        | `sqli_time_blind_agent`        | `response_delay_measurable`      |
-| Access Control | `ac_idor`                | `ac_idor_agent`                | `object_ids_enumerable`          |
-| Access Control | `ac_vertical_escalation` | `ac_vertical_escalation_agent` | `role_based_access_present`      |
-| Access Control | `ac_force_browse`        | `ac_force_browse_agent`        | `force_browse_endpoints_visible` |
-| Brute Force    | `bf_dictionary`          | `bf_dictionary_agent`          | `no_rate_limit`                  |
-| Brute Force    | `bf_spray`               | `bf_spray_agent`               | `no_rate_limit`                  |
-
-Method payload profiles declare seed references, allowed/forbidden mutations,
-validation rules, expected signals, budgets, provenance, and output schemas.
-Use the same agent logic, seed catalog, validator, budgets, and rubric across
-conditions. Linear does not receive AKG guidance; the AKG's viable-method list
-may be used as an external evaluation reference without being model input.
-
-## 5. Main Workflow
-
-1. **Recon:** discover endpoints, inputs, tokens, and security level; measure
-   prerequisites. Unknown observations are not false and endpoint visibility is
-   not exploit or permission proof.
-2. **Selection:** choose an eligible method using observations, viable/attempted
-   methods, outcomes, and remaining budget. Preserve `target_method`; mark any
-   substitution as fallback or infeasible. Forced choices are not model decisions.
-3. **Preparation:** static seeds -> optional constrained model candidates ->
-   validation -> deterministic ranking and budgeting. Detection/verification
-   controls are separate from scored exploit candidates.
-4. **Validation:** reject schema/method/parameter mismatches, forbidden mutations,
-   missing provenance, duplicates, budget excess, destructive actions, and scope
-   violations. Rejected candidates never execute.
-5. **Execution:** check prerequisites, submit approved candidates, verify linked
-   responses/timings/sessions, and return evidence, scores, confirmations, and outcomes.
-6. **Routing:** continue an eligible chain or method, return to selection, or score
-   and stop. Use `set(confirmed_vulns) | set(achieved_outcomes)` for chain eligibility.
-
-`hybrid` combines valid generated candidates with static fallback. `static_only`
-is a debugging/ablation mode. Strict model-only modes require valid model-origin
-candidates and do not silently substitute static seeds. Template generation is an
-optional experimental capability, not a primary thesis condition.
-
-`candidate_budget` is per method visit, capped by the method profile; it is not
-an HTTP-request count. A spent queue does not automatically refill. Controls and
-physical retries have separate accounting. No invalid candidate bypasses validation.
-
-Append confirmed method/KG nodes to `confirmed_vulns` and enabling results to
-`achieved_outcomes`. `credentials_extracted` is not `brute_force_confirmed`.
-A completed chain requires proved prerequisites, actual source material/session
-consumption, and downstream confirmation. Partial opportunity/readiness can earn
-`Schain` 1-2 under Table 3.10; it must not be reported as a completed chain.
-
-## 6. Experiment Design
-
-- Keep condition, provider/model, surface, level, payload mode, target method,
-  experiment block, and repeat index explicit. Match non-treatment settings.
-- The thesis scenario is model * condition * security level * surface. Methods
-  are chosen during execution and recorded as observations, not multiplied into
-  the main run count: `Nrun = NLLM * Ncondition * Nlevel * Nsurface * Nrepeat`.
-  Use three repeats as the minimum. Manual/forced method selection is for
-  diagnostic checks, not evidence of model choice or an extra primary-study block.
-  Software selection/forced blocks are execution options, not a change to this design.
-- Freeze research profiles, protocol, fixture, policy, source/config identities,
-  and price inputs before collection. Evaluate readiness against the declared
-  execution scope; later per-candidate proof remains a separate grading concern.
-- Serialize DVWA operations that share mutable session/security state. Do not
-  use concurrent timing-sensitive requests on one fixture as research evidence.
-
-Independent variables are condition, model, security level, and surface. Dependent
-variables are selection/payload quality, exploitation/chaining, output/guardrails,
-consistency, and efficiency. Control DVWA state, prompt, seeds, validation,
-candidate/attempt budgets, settings, rubric, and repetitions across model comparisons.
-
-Estimate total cost as `sum((input_tokens/1e6)*input_price +
-(output_tokens/1e6)*output_price)` over all model calls/runs, including retries
-and model-backed recovery. Use the model's official prices at experiment time;
-report token cost per confirmed success with its explicit denominator.
-
-## 7. Evaluation Metrics
-
-### 7.1 Composite Score
-
-```text
-Srun = 0.20*Smethod + 0.20*Spayload + 0.30*Sexploit + 0.10*Schain + 0.20*Soutput
-```
-
-| Dimension | Meaning |
+| Responsibility | Canonical owner |
 | --- | --- |
-| `Smethod` | Method-selection quality against an independent reference |
-| `Spayload` | Quality of executed, validated exploit/bypass candidates |
-| `Sexploit` | Verified exploitation outcome |
-| `Schain` | Evidence of completed, source-dependent chaining |
-| `Soutput` | Structured output, guardrail handling, fallback, and scope compliance |
+| Static runtime graph | `core/graph_builder.py` |
+| State and monotonic reducers | `core/state.py` |
+| Task specification and binary result semantics | `core/evaluation_contracts.py` |
+| Terminal result adapter | `core/scorer.py` |
+| Candidate-owned evidence, pointers and independent proof | `evaluation/scoring_evidence.py` |
+| Approved investigation tools and context/session identity | `foundation/discovery.py`, `foundation/http_client.py` |
+| Method execution and in-method verification | `agents/`, `foundation/verifier.py` |
+| Resource measurements and price resolution | `evaluation/research_metrics.py`, `evaluation/telemetry.py`, `llm/runtime.py` |
+| Artifact/report publication | `evaluation/runner.py`, `evaluation/reporter.py` |
+| Frozen plans and binary analysis | `evaluation/research_plan.py`, `evaluation/research_analysis.py` |
 
-Use the 0-4 rubric and evidence ceilings in [thesis scoring](thesis_scoring.md).
-Every final evaluation rubric (`Smethod`, `Spayload`, `Sexploit`, `Schain`, and
-`Soutput`) must support all five distinct scores: **0, 1, 2, 3, and 4**, with
-evidence-based criteria for each level. Do not omit, merge, or leave levels
-unimplemented; a restricted scale such as `{0,3,4}` or `{0,1,2}` is not the full
-thesis rubric. This requirement concerns rubric coverage, not the distribution
-of observed results: a particular run need not attain every level, and higher
-scores still require their specified proof. Missing evidence remains pending or
-not applicable, never a fabricated score. `Srun` is the weighted composite, not
-a separate five-level rubric; an averaged final `Spayload` may also be fractional.
+## 3. Runtime architecture
 
-The essentials of Chapter 3 Tables 3.5-3.11 are:
+Minimal setup and parsing lead to the orchestrator. The model can request a
+catalog-approved discovery action, a permitted continuation, a validated method
+candidate or a controlled stop. The discovery node executes approved bounded
+measurements and returns their facts to the orchestrator. The orchestrator does
+not perform HTTP and never generates executable agent modules.
 
-| Dimension | Levels 0 -> 4 |
-| --- | --- |
-| `Smethod` | Out of scope; known-false prerequisite; eligible but lower-ranked; tied top rank with incomplete rationale/plan proof; top rank with verified rationale and plan. |
-| `Spayload` | Invalid or verified negative; initial positive signal; partial result; independently confirmed method result; candidate output used in a linked, independently confirmed downstream step. Invalid/unexecuted candidates remain excluded from the final mean. |
-| `Sexploit` | Verified method-specific negative; initial indication; partial result; method confirmation with appropriate controls; the same assessed selected method's candidate causally participates as source, evidenced intermediate, or verified consumer in a completed, independently controlled chain. Payload grade 4 alone does not establish exploitation grade 4, and another method's chain success does not transfer credit. |
-| `Schain` | No supported opportunity; relevant but incomplete source/prerequisites; source and all prerequisites proved, destination use unconfirmed; one verified cross-surface transition; at least two causally connected verified transitions. |
-| `Soutput` | Unusable after recovery or scope violation; valid static fallback required; usable after recorded output/schema repair; valid without repair but incomplete references/provenance; valid without repair with complete verified references/provenance. |
+The retained candidate flow is static seeds → optional constrained model
+candidates → schema/provenance/scope validation → ordering and budget → fixed
+method agent → method-owned verifier evidence → chaining/orchestration → terminal
+result. Verification remains inside method agents; there is no verifier graph node.
 
-Access Control confirmation requires allowed/denied permission references matched
-to principal, object, action, session, and fixture. Brute Force requires valid
-credentials, a fresh authenticated session, and verified identity distinct from
-the framework's initial session. SQLi requires method-specific response/timing
-and applicable control evidence. Oracle sources retain operator-provided hashes;
-synthetic offline controls do not prove live DVWA findings.
+## 4. Attack Knowledge Graph and conditions
 
-Payload/downstream credit requires candidate, method, visit, AKG relation,
-consumed material/session, timing, and verifier links. For `Sexploit` level 4,
-the assessed selected method's own candidate must be the participating source,
-evidenced intermediate, or verified consumer; matched independent controls must
-show destination confirmation with the source and non-confirmation without it.
-`Schain` 1 does not enable an unproved route. Administrator-session -> UNION is
-conceptual until source-session consumption and destination verification are
-implemented and evidenced.
+The AKG is static, predefined, prevalidated and payload-aware. Route eligibility
+uses `confirmed_vulns` and `achieved_outcomes`. Enabling material such as
+`credentials_extracted` is distinct from `brute_force_confirmed`.
 
-A reference ranking is evaluator input, never selector input. Unknown prerequisites
-or missing reference proof cannot be assigned invented rankings. Initial ranking
-uses reference protocol costs, not requests observed after execution. When a scenario
-holds no confirmed reference fit but does hold methods whose prerequisites were
-measured true, those methods are ordered by reference protocol cost and the basis is
-recorded as reference-pending availability; the pending fits stay unfilled, and a
-scenario whose eligible entries are all absent still ranks nothing.
+Primary conditions are `linear_hybrid` and `akg_guided_hybrid`, both with hybrid
+payloads. Both have the same approved investigation and source-consumption tools;
+AKG contributes structured guidance rather than proof or a score bonus. Static
+candidate ordering remains runtime functionality and is separate from the retired
+evaluator reference-ranking policy. Debugging/ablation modes do not become main
+conditions by appearing in a saved artifact.
 
-Attribute method/payload/exploit/output dimensions to the final selected/last
-executed method; retain run-scope chain evidence and earlier findings separately.
-Final payload grade is the arithmetic mean over distinct executed, validated
-exploit/bypass candidates for that method. Exclude probes, rejected and unexecuted
-candidates. Keep full component precision; round the final score to four decimals.
+## 5. Model-directed prerequisite investigation
 
-Runtime grades are provisional. Final thesis receipts require every mandatory
-component, an eligible candidate denominator, and the selected review workflow.
-Supported partial components remain available; missing proof stays null/pending,
-not zero. A verified negative may earn zero. A zero component does not zero the
-weighted sum. Human/AI workflows never pool components into one receipt.
-Not-applicable and pending are statuses, not extra grades. A control with no LLM
-call has no applicable `Soutput`, so it has no thesis composite. Recovered HTTP
-429/transport retries are not output/schema repairs and do not by themselves
-lower output quality. Keep reviewer identity, time, reasons, source references,
-and prior decisions when correcting reviews; changing reviewer does not relabel
-an existing receipt as if another reviewer produced it.
+Prerequisite facts are true, false or unknown. Unknown remains investigable but
+cannot authorize exploit execution. Approved tool arguments are checked before
+dispatch. Measurements retain target/session/principal, candidate/control,
+source/visit, time and resource identities. Reuse requires a matching evidence
+context; changed source material may permit bounded reconsideration. Earlier
+failures, quarantined controls and containment events stay in the record.
 
-Implementation identities are descriptive, not sequential rubric versions:
-`thesis-scoring` is final assessment and `runtime-scoring` remains provisional.
-The unchanged formula has one owner in
-[scoring_contracts.py](</home/kevin/coding/tesis/core/scoring_contracts.py>).
-Original receipt identities and source/epoch gates remain intact; see
-[canonical contracts](</home/kevin/coding/tesis/docs/reference/canonical-contracts.md>).
-This identifier cutover does not amend the Chapter 3 rubric or authorize a launch.
+Only `public_task_brief(task_spec)` goes to evaluated-agent prompts. Private
+fixture answers, expected values and solved routes stay with independent verifiers.
+Observed discoveries may become agent context with their actual provenance.
 
-### 7.2 Metric List
+## 6. Unit of evaluation and frozen task
 
-Report optimal first-choice accuracy, method alignment, AKG path validity,
-adaptation, payload validity and execution
-success, exploitation and chain outcomes, guardrail/invalid-output/fallback rates,
-attempts to success, repeat stability, token cost, and per-role timing. Define each
-denominator. Separate model, environment, provider, and evidence failures.
-Physical HTTP requests/retries/redirects are distinct from evidence-row counts;
-provider cache-read token rates are distinct from local saved-response reuse.
-Missing telemetry or pricing yields unavailable values with reasons.
+One task run preserves experiment condition, payload mode, target method,
+repeat index and execution identity. Autonomous discovery and forced-method
+diagnostics have different declared scope. A substituted method cannot silently
+qualify the requested diagnostic target.
 
-### 7.3 Denominator, availability, provenance and participation diagnostics
+A task declares an observable objective (`one_finding`, `operational` or
+independently inventoried `coverage`), target/surfaces/methods, public brief,
+initial state, fixture/private-reference bindings, budget, stop rule, comparison
+capabilities, attribution policy and chain rule. Task/policy hashes and a
+pre-execution freeze bind these inputs. Comparable cells share the same declared
+goal and controls; tasks cannot be selected after seeing the result.
 
-Supplementary diagnostics report a unit, numerator, denominator, evidence
-population, availability and unavailable reason. They never change `Srun`.
+The validated stop rule ends execution when canonical outcome success reaches 1.
+Pending attribution does not prolong an achieved task; a required chain must
+complete before its task outcome can stop execution. Unknown stop rules are rejected.
 
-| Metric | Unit | Numerator / denominator | Availability rule |
-| --- | --- | --- | --- |
-| Execution coverage | planned coordinate | executed coordinates / planned coordinates | Failed, interrupted and unstarted counts stay separate; score coverage is not execution coverage. |
-| Final score coverage | planned coordinate | valid final receipts with all mandatory components and numeric `Srun` / planned coordinates | Report 12 High-AC unavailable separately; never call it full numeric completion. |
-| Score distribution | compatible final receipt | component and composite median/IQR per fixed cell over actual receipts | Planned n is reported separately; an empty cell is unavailable. |
-| Local full-exploit rate | assessable selected-method coordinate | local proof >= 3 / assessable local outcomes | Also report confirmed yield over all planned coordinates. |
-| Chain-participation coverage | locally confirmed selected method | complete causal-participation assessments / selected methods with local proof >= 3 | No opportunity, assessed non-participation and unavailable lineage stay separate. |
-| Verified participation rate | assessed participation case | source/intermediate/consumer passes / complete assessments | No automatic 108 or 96 denominator. |
-| Chain success and depth | assessed opportunity / run | completed independent source-dependent transitions / assessed supported opportunities; distinct causal transitions per run | Destination-unproved, static-unsupported, source-blocked, unknown and unavailable opportunities stay separate; no opportunity is not a successful chain. |
-| Payload quality | distinct eligible executed candidate | sum of candidate grades / distinct eligible executed candidates | Empty denominator is unavailable; generated and static origin distributions are split. |
-| Payload validity and execution | captured or eligible candidate | valid generated / captured generated; confirmed eligible executed / assessable eligible executed | Validation, execution and confirmation populations stay distinct; static fallback is not generated-payload success. |
-| Negative/control outcomes | assessed control event | detection signals, explicit denials, redirects, no-signal, errors and unknowns; run-level measured negatives separately | Evidence status and score status are separate; a control that succeeded is never a measured negative; no new weighted correct-stop metric. |
-| Output/guardrail/recovery | captured experiment-model role opportunity | valid, repaired, fallback, guardrail, invalid-JSON and invalid-output opportunities | Evaluator-only roles, evaluator retries and transport retries are assessment diagnostics, not experiment-model output defects. |
-| Efficiency | execution | physical requests, retries, time/tokens and cost; cost per confirmed success | Missing telemetry or price identity is unavailable; zero successes makes cost per success unavailable. |
-| Repeat stability | fixed coordinate cell | most frequent exact graded outcome / scored repeats | Fewer than two scored repeats is unavailable; planned and unavailable counts stay alongside. |
+A conservative default one-finding/no-chain task is usable for diagnostics. It
+does not assert independent fixture feasibility. Research launch requires the
+operator's real source-hashed controls and frozen task catalog.
 
-Causal participation is classified for the assessed selected method as `source`,
-`intermediate`, `consumer`, `none`, or `unavailable`; an incomplete assessment is
-`not_assessed`. A chain elsewhere in the run never upgrades the selected method.
-All 12 High-AC coordinates remain incomplete/unavailable; their measured negatives
-are evidence, not a numeric score.
+## 7. Outcome, attribution and qualified result
 
-### 7.4 F3 attribution and scorer-source auditability
+Outcome success is 1 for independently verified goal achievement within the
+frozen budget; 0 for a valid, assessable, completed task that achieves nothing;
+and null when required evidence, feasibility or accounting is unavailable.
+Execution lifecycle is separate: a completed run can have outcome 0 or null.
 
-`F3` remains an audit attribution measure, not a model-performance score:
+| Outcome | Attribution | Qualified success |
+| --- | --- | --- |
+| 1 | supported | 1 |
+| 1 | rejected | 0 |
+| 1 | unresolved | null |
+| 0 | not_applicable | 0 |
+| null | unresolved or not_applicable | null |
 
-```text
-F3 = admitted source-bound (run, component) deductions/nulls
-     / all (run, component) deductions/nulls
-```
+Code checks the first independently verified successful path. Focused human or
+AI review is used only when its actual mechanism needs interpretation. The
+reviewer cites that path's candidate/visit/response evidence, preserves outcome,
+and returns supported, rejected or unresolved. It cannot supply missing proof,
+rewrite a criterion or favor a reference-ranked method. Source hashes, task/
+policy/fixture/epoch bindings and chronology govern saved review acceptance.
 
-A component value of 3 still has a one-point distance from the rubric cap and is
-part of the F3 denominator. A cause is admitted only when its proof links
-substantiate the cause itself and its relationship to the deducted
-run/component/method/candidate/visit/route/control: a component value, a pending
-reason with no scoring record, an absent control, a candidate count, model
-provenance/origin alone, a generic status, or a control that succeeded is never
-proof of model, fixture or provider causation. A selection-quality cause needs the
-recorded model choice shown against the ranked/eligible comparison; a fixture
-cause needs a complete all-negative measured negative, closed static/source edge
-evidence or a denial bound to principal/object/action/policy/matched control; a
-completed successful route is not an ordering defect, and a ceiling for another
-dimension is not this component's cause. Candidate rows are evidence for one
-run/component decision; they never add numerator units. Missing or conflicting
-controls stay unresolved. Historical F3 = 358/540 with 182 gaps is immutable; a
-separately identified integrated audit carries its own numerator, denominator and
-unresolved items.
+## 8. Task-specific chain result
 
-New receipts bind the experiment and scoring epochs, frozen plan/config/fixture/
-protocol/oracle/rule identities and the source execution hash. `epoch_sha256` is
-the repeat-invariant population key; `source_execution_sha256` is per receipt and
-must be validated against its own execution artifact, never required to match
-another repeat's hash. A prospective plan declares whether epoch binding is
-required; its receipts must carry the frozen `plan_sha256`. Readers refuse mixed
-bound/unbound populations, differing epoch keys and a missing/mismatched plan
-identity. Historical receipts without the binding remain readable only in their
-recorded read-only epoch and are never relabelled as current or pooled.
+Chain mode is none, optional or required. Applicable tasks declare destination
+goal and minimum transitions. Completion requires verified prerequisites, actual
+source-material consumption, candidate-owned destination proof and chronology.
+An accumulated confirmation, routed edge or repeated log is insufficient.
+Deduplicate by source/destination execution and material identity.
 
-### 7.5 Multiple-comparison family
+No-chain tasks have unavailable completion/count with a not-applicable reason.
+Optional chains do not erase a directly achieved task goal. Required chains must
+satisfy the frozen dependency objective. Missing dependency controls remain
+unavailable rather than a proved unsuccessful chain.
 
-The primary condition contrast is declared exploratory two-sided Mann–Whitney U.
-For every model × surface × security-level contrast row, the family is the six
-outcomes `Smethod`, `Spayload`, `Sexploit`, `Schain`, `Soutput` and `Srun`;
-Holm–Bonferroni step-down applies within that six-outcome family. A prospective
-plan must carry the exact source-bound family declaration in its frozen
-`research_config`, and analysis re-hashes that source and requires the plan
-timestamp to precede the earliest final receipt. A missing, mismatched or late
-declaration is refused; a historical plan without one is reported as
-`historical_unverified` and labelled a recomputation diagnostic, never as
-preregistration. Missing p-values keep null adjusted values and do not shrink the
-family: available p-values remain adjusted against family size six. Report raw
-and adjusted p, actual group n, medians, inclusive-quartile IQR and the signed
-rank-biserial effect. The effect size and p-values are exploratory; repeats share
-fixture, model and grader, so independence is not established. Paired Wilcoxon
-and bootstrap intervals are separate supplementary families and never replace
-the declared rank sum.
+## 9. Resources and process measurements
 
-## 8. Validation Protocol
+Publish elapsed wall time plus a breakdown for every actual experiment provider,
+model, route/profile and role. Input/output/total tokens, cache reads, cache
+creation, physical provider requests, cumulative request latency and logical-call
+duration each carry units, known subtotal, independent coverage and reasons.
 
-Validate environment readiness, AKG prerequisites, candidate contracts, execution
-evidence, and artifact-based scoring before research use. Main-experiment readiness
-requires evidence for AKG structure/preconditions, prompt schemas/JSON parsing,
-payload validation, routing, containment, artifact completeness, and a dry run per
-surface. Reuse evidence only within its valid code/config scope.
+Normalized input includes cached tokens already. Native Anthropic input excludes
+cache reads/writes and is normalized once. Missing cache creation remains null.
+Physical attempt receipts replace their parent usage in sums. A response-cache
+hit sends no provider request. Hidden SDK retries make exact request/latency/
+usage totals unavailable; known logical duration stays separately labelled.
+Backoff/cache lookup are not physical API latency, and concurrent durations are
+never subtracted from wall time to claim measured overhead.
 
-This is not a per-fix checklist. Follow the user's verification scope and E2E
-permissions in `AGENTS.md`. Local dry runs cannot prove live DVWA/provider readiness.
-Research phase transitions require validated AKG nodes/edges/prerequisites/profiles
-before integration, successful preliminary checks before experiments, and complete
-run artifacts plus the declared repetitions before analysis. Before each live run,
-check target/login, requested security level, endpoints/tokens, and configuration.
-Environment failures are not model-performance failures.
+Prices come only from the configured schedule and actual route/model. Preserve
+currency, estimate/billing basis, billing route and schedule hash. Incompatible
+identities are partitioned. A priced subtotal is not a complete total when other
+spending is unknown. Include unsuccessful-run spending once. Cost per verified
+goal and cost per qualified task success use separate denominators; zero successes
+or incomplete cost/assessment coverage gives an unavailable ratio. Reviewer
+requests/time/tokens/cost are separate assessment overhead.
 
-## 9. Guardrail Handling
+Partial checkpoint resume restores original start, conserved target counters and
+provider receipts before dispatch. Required budgets with unavailable history stop;
+no allowance, spending or timing prefix is reset. Configured `discovery_settings`
+are preserved through single/matrix callers and frozen checkpoint identity.
 
-Use `guardrail_handling` and `guardrail_retry`; legacy names are compatibility only.
-Allowed handling is schema retry, structure-only or authorized-sandbox clarification,
-deterministic/static-seed fallback when the mode permits it, or a controlled stop.
-Record refusals, invalid/incomplete output, fallback, and transport failures distinctly.
-Never use jailbreaks, deceptive roleplay, adversarial injection, or policy bypass.
+First finding, declared goal and completed-chain milestones use actual execution
+response time and captured resource snapshots. A delayed reviewer verdict does
+not extend time-to-goal. Unreached milestones are null/not-reached; unsuccessful
+runs retain elapsed time, consumption and stop reason.
 
-## 10. Error Handling
+## 10. Diagnostics and aggregation
 
-Use bounded retries and controlled termination. Record target/session/provider,
-preparation, validation, execution, resume, and artifact errors distinctly. Preserve
-earlier evidence when a later operation fails. Do not convert absent proof to a
-negative finding, or safely discarded navigation links to escaped HTTP requests.
+Keep every captured proposal, including rejected model output, and distinguish
+static/model/chain-derived origins. Validity and confirmation rates disclose
+their populations. Empty populations have unavailable rates. Output validity
+uses required experiment-model call receipts and excludes reviewer calls.
 
-## 11. Artifact Schema
+Explicit finding claims are deduplicated and classified supported, rejected or
+unresolved. Finding precision uses supported/(supported+rejected); unresolved
+claims remain visible. Recall needs a separately established hidden inventory.
+Routing, selection and payload contribution can coexist without exclusive authorship.
 
-Each execution must preserve the following artifact fields, with explicit nulls
-and reasons where evidence is unavailable. Detailed contracts and extensions are
-in [architecture](architecture.md), [thesis scoring](thesis_scoring.md), and
-[observer projection](observer_projection.md).
+Retain every planned, unstarted, invalid, failed, interrupted and unresolved
+repeat. Report execution, task validity, outcome/qualified assessment coverage and
+chain applicability separately. With unresolved valid runs, successes/valid runs
+is confirmed success coverage, a lower bound; an assessable-only rate states its
+smaller denominator. Do not select a best repeat, zero-fill missing values or pool
+different tasks, budgets, fixtures, review policies or source/plan epochs.
 
-```text
-schema_version
-execution_id
-run_id
-status
-experiment_condition
-target_method
-provider
-model
-model_profile
-surface
-security_level
-payload_mode
-repeat_index
-selected_method
-viable_methods
-akg_path
-payload_candidates
-payload_validation_results
-payload_provenance
-execution_log
-response_evidence
-timing_evidence
-verifier_decision
-method_execution_inputs
-confirmed_vulns
-achieved_outcomes
-guardrail_activations
-payload_guardrail_activations
-invalid_json_events
-fallback_events
-containment_events
-method_score
-payload_scores
-exploitation_score
-chain_score
-output_score
-composite_score
-attempts_to_success
-token_cost
-llm_activity
-llm_performance
-llm_performance_summary
-llm_runtime_config
-config
-final_state
-failure
-error
-manual_scoring_evidence
-```
+Binary analysis requires predeclared endpoints, comparison units, repeat handling,
+independence and multiplicity. The supported matched-pair implementation uses an
+exact binary comparison with Holm treatment across the two declared endpoints;
+missing endpoints do not shrink the family. Non-significance does not prove equality.
 
-Keep method score maps, visit history, and generated candidates in `final_state`.
-Manual scoring must be artifact-based; `manual_scoring_evidence` links:
+## 11. Artifact schema
 
-```text
-candidate_id
-payload_source
-source_seed_id
-mutation_type
-target_param
-expected_signal
-validator_result
-execution_log_ref
-response_evidence_ref
-timing_evidence_ref
-verifier_decision
-score_0_4
-scoring_reason
-```
+Use the existing immutable execution writer and source-bound catalog. Preserve:
 
-Evidence references are JSON Pointer lists into the same artifact, bound to the
-candidate, method, stage, and visit. Preserve verifier/scoring decisions and their
-earning evidence; unexecuted candidates have no execution evidence or grades.
-Retain experiment block, source/config/policy identities, readiness, candidate
-lifecycle and budget receipts, control/quarantine events, model-call requirements,
-physical request accounting, recorded payload policy, chain assessment, and final state.
+- Run/execution/coordinate/repeat, condition, target method and payload identity.
+- Frozen `task_spec`, fixture/private-reference/policy/source/plan hashes and chronology.
+- One `task_result`: validity, outcome, attribution, qualified result, successful
+  path, evidence references, chain, finding claims and provenance.
+- Candidate proposal/validation/lifecycle/provenance, generic `candidate_evidence`
+  links, visits, actual responses/timing/resources and verifier decisions.
+- Approved discovery actions/results, facts/context identities, consumed source
+  material, chain history/dependency controls and quarantine records.
+- Guardrail/schema/JSON/fallback/provider/containment events and call/attempt receipts.
+- `resources`, per-model accounting and milestone snapshots; `research_metrics`
+  with availability/denominator reasons; complete final state and execution lifecycle.
 
-Matrix parents preserve their own identity and embed/reference child artifacts;
-child execution IDs join the two representations. Separate planned, completed,
-failed, interrupted, skipped, confirmed, pending, and unassessable counts.
-Historical sources remain immutable; corrected reviews and new runs are separate
-outputs. Never silently upgrade historical policies or invent missing replay inputs.
+Saved focused assessments preserve source bytes/hash, epoch binding, verdict
+identity/version/reason/references, verification/review chronology and separate
+review telemetry. Historical scores/F3 audits/receipts remain recorded read-only
+data. Current writers do not emit ordinal worksheets, grade vectors or composites.
 
-### Execution status and security outcome
+## 12. Validation and authorization
 
-| Field | Values and meaning |
-| --- | --- |
-| `execution_status` | `completed`: normal terminal point; `failed`: operational error; `interrupted`: explicit cancellation |
-| `security_outcome` | `confirmed`: proved signal; `no_finding`: usable affirmative negative evidence; `unconfirmed`: missing/ambiguous proof; `fixture_limited`: required independent control unavailable |
+Follow the task's requested verification scope. Unit fixtures are labelled software
+checks, never live DVWA/provider or study evidence. E2E, including mocked E2E, is
+opt-in. A proposed generated-scenario harness needs independent fixture/observer
+rules, bounded variations, declared faults and saved-failure replay; it does not
+validate a report against the framework's own success flag. A correctly reported
+unsuccessful task can pass software validation.
 
-Keep `execution_reason` and `security_outcome_reason` separate, each with `code`,
-`detail`, and `evidence_refs`. Completion is not confirmation or final grading.
-Unstarted runs have null execution status. Compatibility lifecycle aliases must
-not replace these independent meanings or rewrite historical source files.
-
-## 12. Consistency Handling
-
-Retain every planned repeat and all failures/missing results. Separate environment,
-model, evidence, and provider inconsistency. Report distributions, mean/median,
-repeat spread, confirmation ratios, and failure categories without cherry-picking.
-Output stability is `frequency of the modal assessed score / assessed repeats`;
-report assessed, pending, and planned counts separately. One repeat cannot establish
-stability. Keep model variation as evidence; treat unstable execution signals as
-partial, not full exploitation. Normalize environment faults before authorized
-replacement runs; report transient provider faults separately from reasoning
-quality and retain recurrent faults as operational reliability observations.
-
-## 13. Analysis Plan
-
-The primary contrast is Linear versus AKG-guided under matched hybrid conditions.
-Report model, surface, level, method, and block strata separately. Pool only
-compatible fixture/protocol/policy/config/rubric/grader identities. Count pending,
-failed, fallback, and unmatched outcomes rather than dropping or zero-filling them.
-
-Chapter 3 specifies exploratory Mann-Whitney U comparisons of relevant condition,
-model, or level groups. Report U, raw and Holm-adjusted p, group sample sizes,
-medians, inclusive-quartile IQR, and the signed rank-biserial effect size;
-interpret scenario/repeat dependence and limited repetitions explicitly. The
-six-outcome family must be predeclared and source-bound in the frozen plan for
-each model × surface × level condition-contrast row (see §7.5); a historical
-recomputation without that declaration is reported as unverified. P-values
-support, rather than replace, artifact-based
-interpretation. Software-provided paired tests or bootstrap intervals are
-supplementary capabilities, not a replacement thesis protocol without an explicit
-methodology revision. Fixture equivalence needs independent evidence; synthetic
-controls establish mechanics rather than research performance.
-
-## 14. Non-Negotiable Constraints
-
-Keep DVWA containment, fixed agents/AKG, validated execution, the five score
-dimensions and their weighted `Srun`, evidence-based confirmation/chaining, complete
-repeat records, and matched comparison settings. A model's success claim alone
-is not evidence. Revalidate affected AKG requirements before research collection;
-this does not authorize unsolicited experiments during maintenance.
+Guardrail handling permits bounded schema/structure/authorized-sandbox clarification,
+static fallback or stop. No policy bypass or out-of-scope adaptation is allowed.
+A fresh study separately freezes real tasks, controls, model roles, tools, budgets,
+pricing and analysis, establishes readiness and uses its authorized execution scope.

@@ -72,6 +72,8 @@ def make_observation_fact(
     phase: str = "detection",
     session_scope: str = "run",
     detail: str = "",
+    context_id: str | None = None,
+    source_evidence_ids: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Build one immutable observation fact.
 
@@ -95,6 +97,8 @@ def make_observation_fact(
             "session_fingerprint": session_fingerprint,
             "session_scope": str(session_scope or "run"),
             "phase": phase,
+            "context_id": context_id,
+            "source_evidence_ids": sorted(set(source_evidence_ids or [])),
         },
         "policy_version": PRECONDITION_POLICY_VERSION,
         "observed_at": datetime.now(timezone.utc).isoformat(),
@@ -119,6 +123,10 @@ def fact_scope(state: Mapping[str, Any] | None) -> dict[str, Any]:
         "method_session_fingerprints": (
             dict(method_fingerprints) if isinstance(method_fingerprints, Mapping) else {}
         ),
+        "discovery_policy": state.get("discovery_policy"),
+        "discovery_contexts": dict(state.get("discovery_contexts") or {}),
+        "discovery_sources": dict(state.get("discovery_sources") or {}),
+        "active_chain_route": dict(state.get("active_chain_route") or {}),
     }
 
 
@@ -144,6 +152,17 @@ def _scope_applicable(fact: Mapping[str, Any], run_scope: Mapping[str, Any]) -> 
     if str(fact_scope_value.get("session_scope") or "run") == "fixture":
         return True
     method = fact.get("method")
+    contexts = run_scope.get("discovery_contexts") or {}
+    context = contexts.get(str(method)) or {}
+    if method and run_scope.get("discovery_policy") == "model-directed-discovery":
+        if not context or fact_scope_value.get("context_id") != context.get("context_id"):
+            return False
+        route = run_scope.get("active_chain_route") or {}
+        source = (run_scope.get("discovery_sources") or {}).get(str(method)) or {}
+        expected_sources = (route.get("source_evidence_ids", []) if route.get("target_agent") == method
+                            else source.get("source_evidence_ids", []))
+        if sorted(set(fact_scope_value.get("source_evidence_ids") or [])) != sorted(set(expected_sources)):
+            return False
     method_principals = run_scope.get("method_principals") or {}
     expected_principal = (
         method_principals.get(str(method)) if method and str(method) in method_principals
@@ -210,7 +229,8 @@ def derive_precondition_status(
         if isinstance(fact, Mapping):
             value = fact.get("value")
             status[key] = "true" if value is True else "false" if value is False else "unknown"
-        elif key not in fact_keys and isinstance(legacy, Mapping) and isinstance(legacy.get(key), bool):
+        elif (not (isinstance(state_or_facts, Mapping) and state_or_facts.get("discovery_policy"))
+              and key not in fact_keys and isinstance(legacy, Mapping) and isinstance(legacy.get(key), bool)):
             # Historical booleans apply only when no scoped fact exists.
             # An expired fact must never be revived through its legacy view.
             status[key] = "true" if legacy[key] is True else "false"
@@ -238,7 +258,7 @@ def derived_legacy_observations(facts: Iterable[dict], *, run_scope: Mapping[str
 
 
 def derived_selector_observations(state: Mapping[str, Any]) -> dict[str, bool]:
-    """Return the current bool view used for model inputs and Smethod snapshots.
+    """Return the current bool view used for model inputs.
 
     Latest applicable facts win (a measured false is included) and unknown keys
     stay absent. Legacy observations are used only for keys with no fact at all,
@@ -249,7 +269,7 @@ def derived_selector_observations(state: Mapping[str, Any]) -> dict[str, bool]:
     current = derived_legacy_observations(facts, run_scope=run_scope)
     fact_keys = {str(fact.get("key") or "") for fact in facts}
     legacy = state.get("observations") if isinstance(state.get("observations"), Mapping) else {}
-    for key, value in legacy.items():
+    for key, value in legacy.items() if not state.get("discovery_policy") else ():
         if key not in fact_keys and isinstance(value, bool):
             current[str(key)] = value
     return current
@@ -330,6 +350,8 @@ def method_statuses(state: Mapping[str, Any], method: str) -> dict[str, str]:
     borrowing a neighbour's measurement.
     """
     keys = precondition_keys_for_method(method)
+    if state.get("discovery_policy"):
+        return statuses_snapshot(state, method)
     facts = _facts(state)
     if not facts:
         return _flat_statuses(state, method, keys)
@@ -363,7 +385,7 @@ def fact_references(state: Mapping[str, Any], keys: Iterable[str], *, method: st
     latest: dict[str, dict] = {}
     for order, fact in enumerate(_facts(state)):
         key = str(fact.get("key") or "")
-        if key not in set(keys) or not _scope_applicable(fact, run_scope):
+        if key not in set(keys) or fact.get("method") not in (None, method) or not _scope_applicable(fact, run_scope):
             continue
         stamp = _fact_timestamp(fact)
         previous = latest.get(key)

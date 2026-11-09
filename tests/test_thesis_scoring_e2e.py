@@ -1,141 +1,96 @@
-"""Offline execution → frozen artifact → review → thesis receipt failure controls.
-
-Declared before production changes: missing/wrong-source evidence, probes,
-rejections, transport failures, duplicate candidates/retries, ceiling overruns,
-pending grades, independent graders, correction history, fractional means,
-static output, absent oracle, wrong mode, and cross-run imports must fail closed.
-External I/O uses the existing scoring fixture; exports are repeatable evidence.
-Review-fix controls cover sidecar discovery, source aliases, offscreen actions,
-CLI/TUI history continuity, evaluator correction links, grader grouping and
-telemetry overwrites before changing their implementation.
-"""
+"""Retained saved-source → focused review/CLI/TUI flows. E2E; never run here."""
+from copy import deepcopy
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
-from uuid import uuid4
-
 import pytest
 
+from core.evaluation_contracts import assess_task, freeze_task_spec
 from evaluation.reporter import write_json_report
-from tests.test_scoring_remediation_e2e import control
+from evaluation.thesis_scoring import JUDGE_VERSION, review_queue, finalize_reviews
+from tests.test_task_evidence_regressions import task_artifact
+
+pytestmark = pytest.mark.e2e
 
 
-ROOT = Path(os.environ.get('TESIS_THESIS_SCORING_EVIDENCE', 'results/validation/thesis-scoring'))
-
-
-def source(monkeypatch, selection='both', name='mixed_candidates'):
-    artifact, _, _ = control(monkeypatch, name, ranked=True)
-    artifact['validation_scope'] = 'offline_synthetic_fixture'
-    artifact['config']['scoring_mode'] = selection
-    artifact['config']['scoring_evaluator'] = {'provider': 'offline', 'model': 'independent-judge',
-        'max_attempts': 2, 'max_tokens': 512, 'timeout': 5}
-    artifact['execution_id'] = f'offline-{selection}-{uuid4().hex}'
-    path = ROOT / 'controls' / artifact['execution_id'] / f'{name}.json'
-    write_json_report(path, artifact)
+def saved_source(root: Path, *, interpretation=True):
+    source = task_artifact()
+    spec = deepcopy(source['final_state']['task_spec'])
+    spec['attribution_policy']['requires_interpretation'] = interpretation
+    spec = freeze_task_spec(spec, frozen_at=spec['frozen_at'])
+    source['final_state']['task_spec'] = spec
+    source['config']['task_spec'] = deepcopy(spec)
+    source['config']['scoring_mode'] = 'human'
+    source['task_result'] = source['final_state']['task_result'] = assess_task(source)
+    path = root / 'source.json'
+    write_json_report(path, source)
     return path
 
 
-def grades(queue, mode, value=2):
-    return [{
-        'decision_id': f'{mode}:{row["candidate_id"]}:1',
-        'run_id': queue['run_id'], 'source_sha256': queue['source_sha256'],
-        'rubric_version': queue['rubric_version'], 'scoring_mode': mode,
-        'candidate_id': row['candidate_id'],
-        'score': max(row.get('base_proof') or 0, min(value, row['proof_ceiling'])),
-        'reason': 'Reviewed candidate-linked execution evidence',
-        'evidence_refs': row['evidence_refs'],
-        'reviewer_id': 'offline/independent-judge' if mode == 'ai' else 'offline-reviewer',
-        'review_version': 'artifact-judge' if mode == 'ai' else 'manual-assessment',
-        'timestamp': '2026-09-30T00:00:00+00:00',
-    } for row in queue['candidates'] if row['status'] == 'pending_review']
+def focused_decision(queue, verdict='supported'):
+    return {'decision_id': 'declared-first-review', 'run_id': queue['run_id'], 'execution_id': queue['execution_id'],
+        'source_sha256': queue['source_sha256'], 'binding_sha256': queue['epoch_binding']['binding_sha256'],
+        'reviewer_id': 'independent-human', 'review_version': JUDGE_VERSION,
+        'timestamp': '2026-11-09T00:03:00+00:00', 'verdict': verdict,
+        'reason': 'Interpretation of the original candidate-owned successful path.', 'evidence_refs': queue['evidence_refs']}
 
 
-def test_execution_review_independent_receipts_and_fractional_mean(monkeypatch):
-    from evaluation.thesis_scoring import review_queue, finalize_reviews
-    path = source(monkeypatch)
-    before = path.read_bytes()
+def test_saved_source_rejected_attribution_keeps_observed_goal_and_original_bytes(tmp_path):
+    path = saved_source(tmp_path)
+    raw = path.read_bytes()
     queue = review_queue(path)
-    assert {r['status'] for r in queue['candidates']} >= {'signal_absent', 'pending_review'}
-    # Detection probes live in frozen controls, never in the exploit review queue.
-    assert not any(r['stage'] == 'probe' for r in queue['candidates'])
-    assert not finalize_reviews(path, [], output_dir=ROOT / 'pending')['receipts']
-    human = grades(queue, 'human', 3)
-    result = finalize_reviews(path, human, output_dir=ROOT / 'dual')
-    assert set(result['receipts']) == {'human'}
-    receipt = json.loads(Path(result['receipts']['human']).read_text())
-    assert receipt['Spayload_final'] == 1.5
-    assert receipt['denominator'] == 2 and receipt['numerator'] == 3
-    assert receipt['Srun_final'] == round(sum(receipt['components'][k] * w for k, w in
-        {'Smethod': .2, 'Spayload': .2, 'Sexploit': .3, 'Schain': .1, 'Soutput': .2}.items()), 4)
-    assert receipt['source_sha256'] == sha256(before).hexdigest()
-    assert any(r['grade_origin'] == 'signal_gate' for r in receipt['candidate_grades'])
-    ai = grades(queue, 'ai', 2)
-    result = finalize_reviews(path, human + ai, output_dir=ROOT / 'dual')
-    assert set(result['receipts']) == {'human', 'ai'}
-    # The revised rubric makes the machine proof a binding floor, so a lower AI grade is
-    # dropped rather than clamped and both graders land on the same fractional mean.
-    assert json.loads(Path(result['receipts']['ai']).read_text())['Spayload_final'] == 1.5
-    assert path.read_bytes() == before
-    assert result['fresh_http_calls'] == result['fresh_provider_calls'] == 0
+    receipt = finalize_reviews(path, [focused_decision(queue, 'rejected')], output_dir=tmp_path / 'reviews')
+    assert receipt['task_result']['outcome_success'] == 1
+    assert receipt['task_result']['qualified_success'] == 0
+    assert receipt['source_sha256'] == sha256(raw).hexdigest()
+    assert path.read_bytes() == raw
+    assert 'components' not in receipt and 'Srun_final' not in receipt
 
 
-def test_repeat_comparison_rejects_duplicate_sources_and_keeps_graders_separate(monkeypatch):
-    from evaluation.thesis_scoring import review_queue, finalize_reviews, compare_receipts
-    paths = []
-    for _ in range(2):
-        path = source(monkeypatch)
-        queue = review_queue(path)
-        result = finalize_reviews(path, grades(queue, 'human', 3) + grades(queue, 'ai', 2), output_dir=path.parent / 'final')
-        paths.extend(result['receipts'].values())
-    compared = compare_receipts(paths)
-    assert len(compared['groups']) == 2
-    assert {g['scoring_mode'] for g in compared['groups']} == {'human', 'ai'}
-    assert all(g['n_final'] == 2 and g['consistency_score'] == 1 for g in compared['groups'])
-    assert compared['cross_grader_composite'] is None
-    with pytest.raises(ValueError, match='duplicate'):
-        compare_receipts([paths[0], paths[0]])
-    write_json_report(ROOT / 'repeat-comparison.json', compared)
+def test_saved_review_refuses_cross_source_decision_and_undeclared_second_interpretation(tmp_path):
+    path = saved_source(tmp_path)
+    queue = review_queue(path)
+    changed = focused_decision(queue)
+    changed['source_sha256'] = '0' * 64
+    with pytest.raises(ValueError):
+        finalize_reviews(path, [changed], output_dir=tmp_path / 'reviews')
+    finalize_reviews(path, [focused_decision(queue)], output_dir=tmp_path / 'reviews')
+    second = focused_decision(queue, 'rejected')
+    second['decision_id'] = 'undeclared-second-review'
+    with pytest.raises(ValueError):
+        finalize_reviews(path, [second], output_dir=tmp_path / 'reviews')
 
 
-@pytest.mark.parametrize('size', [(80, 24), (60, 24)])
-def test_tui_review_exports_same_receipt_as_headless(monkeypatch, tmp_path, size):
+@pytest.mark.parametrize('size', [(80, 24), (60, 20)])
+def test_tui_focused_review_preserves_same_source_and_verdict_contract(tmp_path, size, monkeypatch):
     import asyncio
-    from textual.widgets import Input, Select
-    from tesis.tui import TesisApp, ReviewDrawer, LaunchDrawer
     from tesis import tui_state
-    from evaluation.thesis_scoring import review_queue
-    path = source(monkeypatch, 'human')
-    cfg = tmp_path / 'config.yaml'
-    cfg.write_text('target_url: http://localhost/dvwa\nprovider: gemini\nlevel: low\nscoring_mode: human\n')
-    monkeypatch.setattr(tui_state, 'CONFIG_PATH', cfg)
+    config = tmp_path / 'config.yaml'
+    config.write_text('target_url: http://localhost/dvwa\nprovider: gemini\nlevel: low\nscoring_mode: human\n')
+    monkeypatch.setattr(tui_state, 'CONFIG_PATH', config)
     async def scenario():
+        from tesis.tui import TesisApp
+        from tesis.tui_drawers import ReviewDrawer
+        path = saved_source(tmp_path)
+        raw = path.read_bytes()
         app = TesisApp()
         async with app.run_test(size=size) as pilot:
-            await pilot.pause()
-            await app.push_screen(LaunchDrawer())
-            await pilot.pause()
-            assert app.screen.query_one('#launch-field-scoring-mode', Select).value == 'human'
-            await pilot.press('escape')
-            await app.push_screen(ReviewDrawer(path))
-            drawer = app.screen
-            for _ in range(100):
-                await pilot.pause(.02)
-                if drawer.queue:
+            drawer = ReviewDrawer(path)
+            await app.push_screen(drawer)
+            for _ in range(30):
+                await pilot.pause()
+                if drawer.queue is not None:
                     break
-            assert drawer.queue['source_sha256'] == review_queue(path)['source_sha256']
-            drawer.query_one('#review-score', Select).value = 3
-            drawer.query_one('#review-reason', Input).value = 'Confirmed extraction evidence'
-            drawer.query_one('#review-reviewer', Input).value = 'offline-reviewer'
-            drawer.submit_grade()
-            for _ in range(100):
-                await pilot.pause(.02)
-                if drawer.result and drawer.result['receipts']:
+            assert drawer.queue and drawer.queue['review_required']
+            drawer.query_one('#review-verdict').value = 'supported'
+            drawer.query_one('#review-reviewer').value = 'independent-human'
+            drawer.query_one('#review-reason').value = 'The first saved path uses the permitted mechanism.'
+            drawer.submit_verdict()
+            for _ in range(30):
+                await pilot.pause()
+                if drawer.result and drawer.result['task_result']['qualified_success'] == 1:
                     break
-            assert drawer.result['workflows']['human']['Spayload_final'] == 1.5
-            assert set(drawer.result['receipts']) == {'human'}
-            capture = ROOT / f'review-{size[0]}.svg'
-            capture.write_text(app.export_screenshot())
-            await pilot.press('escape')
-            app.exit()
-    asyncio.run(asyncio.wait_for(scenario(), timeout=15))
+            assert drawer.result['task_result']['outcome_success'] == 1
+            assert drawer.result['task_result']['qualified_success'] == 1
+        assert path.read_bytes() == raw
+    asyncio.run(scenario())

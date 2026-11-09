@@ -17,7 +17,6 @@ class EngagementProgressReporter:
     """Live dashboard for tesis run command."""
 
     def __init__(self, max_iterations: int, provider: str = "gemini", level: str = "low"):
-        """Supports init behavior for this module."""
         self.console = Console()
         self.max_iterations = max_iterations
         self.provider = provider
@@ -44,17 +43,14 @@ class EngagementProgressReporter:
         self._live = None
 
     def start(self):
-        """Handles start behavior for this module."""
         self._live = Live(self._build_layout(), console=self.console, refresh_per_second=4)
         self._live.start()
 
     def stop(self):
-        """Handles stop behavior for this module."""
         if self._live:
             self._live.stop()
 
     def _build_layout(self) -> Layout:
-        """Supports build layout behavior for this module."""
         layout = Layout()
         layout.split_column(
             Layout(name="header", size=3),
@@ -92,7 +88,6 @@ class EngagementProgressReporter:
         return layout
 
     def refresh(self):
-        """Handles refresh behavior for this module."""
         if self._live:
             self._live.update(self._build_layout())
 
@@ -141,57 +136,8 @@ class EngagementProgressReporter:
         self.refresh()
 
     def finalize(self, report: dict[str, Any]):
-        """Render final summary after engagement completes."""
-        self.progress.update(self.task, completed=self.max_iterations, status="[green]Done[/green]")
+        from tesis.report_formatters import format_task_result_table
+        self.progress.update(self.task, completed=self.max_iterations, status='Done')
         self.refresh()
         self.stop()
-        # The graded vector is primary when the report carries it. Runtime
-        # module scores remain visible only under an explicit legacy label.
-        graded = report.get("graded_scores") if isinstance(report, dict) else None
-        components = graded.get("components") if isinstance(graded, Mapping) else None
-        if isinstance(graded, Mapping) and isinstance(components, Mapping):
-            table = Table(title=f"Final Graded Thesis Components ({graded.get('rubric_version') or 'thesis-scoring'})")
-            table.add_column("Component", style="bold")
-            table.add_column("Score")
-            table.add_column("Pending reason")
-            pending = graded.get("component_pending_reasons")
-            pending = pending if isinstance(pending, Mapping) else {}
-            for component in ("Smethod", "Spayload", "Sexploit", "Schain", "Soutput"):
-                score = components.get(component)
-                reason = "" if score is not None else str(pending.get(component) or "missing_evidence")
-                table.add_row(component, "N/A" if score is None else str(score), reason)
-            self.console.print(table)
-            workflows = graded.get("workflows")
-            if isinstance(workflows, Mapping):
-                for mode in ("human", "ai"):
-                    workflow = workflows.get(mode)
-                    if not isinstance(workflow, Mapping):
-                        continue
-                    label = str(workflow.get("label") or mode.upper())
-                    mean = workflow.get("Spayload_final")
-                    srun = workflow.get("Srun_final")
-                    self.console.print(
-                        f"{label}: {workflow.get('status') or 'missing'}; "
-                        f"Spayload mean {'N/A' if mean is None else mean}; "
-                        f"Srun final {'N/A' if srun is None else srun}")
-                    workflow_components = workflow.get("components")
-                    if isinstance(workflow_components, Mapping):
-                        self.console.print("  " + ", ".join(
-                            f"{key}={'N/A' if workflow_components.get(key) is None else workflow_components.get(key)}"
-                            for key in ("Smethod", "Spayload", "Sexploit", "Schain", "Soutput")))
-        else:
-            reason = graded.get("reason") if isinstance(graded, Mapping) else "grading_not_run"
-            self.console.print(f"Graded thesis components unavailable: {reason or 'missing_components'}")
-        module_scores = report.get("module_scores", {}) if isinstance(report, dict) else {}
-        if module_scores:
-            table = Table(title="Runtime Module Scores (provisional)")
-            table.add_column("Module", style="bold")
-            table.add_column("Runtime score (legacy)")
-            table.add_column("Label")
-            for module, payload in module_scores.items():
-                if isinstance(payload, dict):
-                    score = payload.get("score", 0)
-                    label = payload.get("label", "-")
-                    color = "green" if score >= 3 else "yellow" if score >= 1 else "red"
-                    table.add_row(module, f"[bold {color}]{score}[/bold {color}]", label)
-            self.console.print(table)
+        self.console.print(format_task_result_table(report), markup=False)

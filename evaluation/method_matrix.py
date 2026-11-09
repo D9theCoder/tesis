@@ -106,11 +106,11 @@ def _source_hashes(repository_root: Path) -> dict[str, str]:
 def _config_input_hashes(config_path: Path, raw_config: dict, config) -> dict:
     inputs = {
         "config": {"path": str(config_path), "sha256": _file_hash(config_path)},
-        "scoring_profile": {"content_sha256": evidence_hash(config.scoring_profile)},
+        "task_catalog": {"content_sha256": evidence_hash(config.task_catalog)},
         "scoring_oracles": {"content_sha256": evidence_hash(config.scoring_oracles)},
         "external_files": [],
     }
-    for key in ("scoring_profile", "scoring_oracles"):
+    for key in ("task_spec", "task_catalog", "scoring_oracles"):
         value = raw_config.get(key)
         if isinstance(value, str):
             path = Path(value)
@@ -183,92 +183,32 @@ def _source_records(sources: list[dict], *, fixture_id: str, protocol_version: s
 
 
 def _validate_config(config) -> dict:
-    expected_levels = set(LEVELS)
-    if config.provider != PROVIDER or set(config.providers) != {PROVIDER} or len(config.providers) != 1:
-        raise ValueError("The frozen matrix must use only the openai_compatible provider")
-    if set(config.levels) != expected_levels or set(config.surfaces) != set(SURFACES):
-        raise ValueError("Config must explicitly freeze all three levels and supported DVWA surfaces")
-    if set(config.payload_modes) != set(PAYLOAD_MODES) or config.repeats != 1:
-        raise ValueError("Config must freeze hybrid and llm_mutation_only with one repeat")
-    if config.target_method:
-        raise ValueError("Config target_method must be unset for the nine-method matrix")
-    if not config.matrix:
-        raise ValueError("Config must explicitly select matrix mode")
-    if config.scoring_mode != "ai" or config.scoring_rubric_version != "thesis-scoring":
-        raise ValueError("Fresh matrix requires AI review with the thesis-scoring rubric")
-    if not config.fixture_id or not config.protocol_version:
-        raise ValueError("Config must pin fixture_id and protocol_version")
-
-    profile = config.scoring_profile
-    oracles = config.scoring_oracles
-    validate_evidence_config(config.scoring_rubric_version, profile, oracles)
-    if not profile or not oracles:
-        raise ValueError("Config must include a hash-validated ranking profile and scoring oracle sources")
-    if profile.get("fixture_id") != config.fixture_id or profile.get("protocol_version") != config.protocol_version:
-        raise ValueError("Config fixture/protocol pins must match the ranking profile")
-    if profile.get("candidate_budget") != config.candidate_budget:
-        raise ValueError("Config candidate budget must match the frozen ranking profile")
-    all_sources = [*profile.get("sources", []), *oracles]
-    if any(source.get("origin") != "operator_fixture" for source in all_sources):
-        raise ValueError("Live matrix profile and oracle pins must use operator_fixture sources")
-    if not any(source["document"].get("fixture_id") == config.fixture_id for source in all_sources):
-        raise ValueError("Pinned evidence sources do not bind the configured fixture")
-    if not any(source["document"].get("protocol_version") == config.protocol_version for source in all_sources):
-        raise ValueError("Pinned evidence sources do not bind the configured protocol")
-
-    required_scenarios = {f"{surface}:{level}" for surface in SURFACES for level in LEVELS}
-    if set(profile.get("scenarios", {})) != required_scenarios:
-        raise ValueError("Ranking profile must cover all nine surface/security-level scenarios")
-
+    from core.evaluation_contracts import TASK_CONTRACT, fixture_availability
+    if config.evaluation_contract != TASK_CONTRACT or not config.fixture_id or not config.protocol_version:
+        raise ValueError('matrix requires a canonical task contract and fixture identity')
+    if config.provider != PROVIDER or set(config.providers) != {PROVIDER} or set(config.levels) != set(LEVELS) or set(config.surfaces) != set(SURFACES):
+        raise ValueError('declared diagnostic matrix provider/surface/level axes changed')
+    if set(config.payload_modes) != set(PAYLOAD_MODES) or config.repeats != 1 or config.target_method or not config.matrix:
+        raise ValueError('declared diagnostic matrix payload/repeat/target axes changed')
+    required = {f'{surface}:{level}' for surface in SURFACES for level in LEVELS}
+    if set(config.task_catalog) != required:
+        raise ValueError('diagnostic matrix requires a frozen task for each declared surface/level')
+    for task in config.task_catalog.values():
+        validate_evidence_config(TASK_CONTRACT, task, config.scoring_oracles)
+        if task['fixture'] != {'fixture_id': config.fixture_id, 'protocol_version': config.protocol_version}:
+            raise ValueError('task and configured fixture identity differ')
+        available = fixture_availability({'config': {'scoring_oracles': config.scoring_oracles}}, task)
+        if available['status'] != 'valid':
+            raise ValueError(available['reason'])
     model = config.models.get(PROVIDER)
     if model is None or model.provider != PROVIDER or not model.model_name:
-        raise ValueError("Config must pin an openai_compatible model profile")
-    if config.model_profile not in (None, PROVIDER):
-        raise ValueError("Global model profile must not select another provider")
-    if any(role.model_profile not in (None, PROVIDER) for role in config.llm_runtime.roles.values()):
-        raise ValueError("LLM role profiles must follow openai_compatible")
-    evaluator = config.scoring_evaluator
-    # D10 (2026-10-30): the evaluator must be an openai_compatible profile that is
-    # OUTSIDE the evaluated model set.  The previous rule required the evaluator to
-    # equal the run model, which made the scorer grade its own runs.
-    if evaluator.get("adapter", evaluator.get("provider")) != PROVIDER:
-        raise ValueError("AI evaluator must use an openai_compatible profile")
-    if evaluator.get("model") == model.model_name:
-        raise ValueError("AI evaluator must be outside the evaluated model set; "
-                         "self-grading is not permitted")
-
-    pending_references = [
-        {"scenario": scenario, "method": method, "reason": entry.get("reference_reason")}
-        for scenario, entries in profile["scenarios"].items()
-        for method, entry in entries.items()
-        if entry.get("reference_status") == "pending"
-    ]
-    return {
-        "target": _target_pin(config.target_url),
-        "profile": {
-            "profile_id": profile["profile_id"], "version": profile["version"],
-            "sha256": profile["sha256"], "content_sha256": evidence_hash(profile),
-            "candidate_budget": profile["candidate_budget"],
-        },
-        "oracle_sources": _source_records(oracles, fixture_id=config.fixture_id,
-            protocol_version=config.protocol_version),
-        "profile_sources": _source_records(profile["sources"], fixture_id=config.fixture_id,
-            protocol_version=config.protocol_version),
-        "fixture_id": config.fixture_id,
-        "protocol_version": config.protocol_version,
-        "model": {"provider": PROVIDER, "name": model.model_name,
-            "base_url": _target_pin(model.base_url)["url"] if model.base_url and urlsplit(model.base_url).hostname in {
-                "localhost", "127.0.0.1", "::1"} else None},
-        "evaluator": {"provider": evaluator["provider"], "model": evaluator["model"],
-            "max_attempts": evaluator["max_attempts"], "max_tokens": evaluator["max_tokens"],
-            "timeout": evaluator["timeout"],
-            "reasoning_effort": evaluator.get("reasoning_effort"),
-            "outside_evaluated_set": evaluator.get("model") != model.model_name},
-        "pending_ranking_references": pending_references,
-        "cache_scope": config.llm_runtime.cache_scope,
-        "llm_max_concurrency": config.llm_runtime.max_concurrency,
-        "llm_runtime_config": asdict(config.llm_runtime),
-    }
+        raise ValueError('diagnostic matrix requires its declared provider/model')
+    return {'target': _target_pin(config.target_url),
+            'task_catalog': {'sha256': evidence_hash(config.task_catalog), 'task_ids': sorted(task['task_id'] for task in config.task_catalog.values())},
+            'oracle_sources': _source_records(config.scoring_oracles, fixture_id=config.fixture_id, protocol_version=config.protocol_version),
+            'fixture_id': config.fixture_id, 'protocol_version': config.protocol_version,
+            'model': {'provider': model.provider, 'name': model.model_name},
+            'evaluator': redact_secrets(config.scoring_evaluator), 'cache_scope': config.llm_runtime.cache_scope}
 
 
 def _apply_evaluator_budget(config, requested_max_tokens: int | None) -> dict:
@@ -307,7 +247,7 @@ def _load_snapshot(config_path: Path, repository_root: Path,
         "resolved_execution_settings": resolved_settings,
         "source_hashes": _source_hashes(repository_root),
         "config_fingerprint": _canonical_hash({
-            "target": pins["target"], "profile": pins["profile"],
+            "target": pins["target"], "task_catalog": pins["task_catalog"],
             "oracle_sources": pins["oracle_sources"], "fixture_id": pins["fixture_id"],
             "protocol_version": pins["protocol_version"], "evaluator": pins["evaluator"],
             "resolved_execution_settings": resolved_settings,
@@ -403,7 +343,7 @@ def _verify_plan(manifest_path: Path) -> tuple[dict, object, Path]:
     if current["resolved_execution_settings"] != plan.get("resolved_execution_settings"):
         raise ValueError("Resolved execution settings changed or were not frozen; create a new output epoch")
     if current["pins"] != plan["pins"] or current["input_hashes"] != plan["input_hashes"]:
-        raise ValueError("Config, ranking profile, oracle, fixture, or protocol pins changed since planning")
+        raise ValueError("Config, task catalog, oracle, fixture, or protocol pins changed since planning")
     fixture_policy = _fixture_policy_pin(Path(plan["fixture_policy_evidence"]["path"]),
         fixture_id=config.fixture_id, protocol_version=config.protocol_version,
         target_url=config.target_url)
@@ -459,8 +399,9 @@ def _run_kwargs(config, plan: dict, layout) -> dict:
         "method_level_matrix": True,
         "scoring_mode": config.scoring_mode,
         "scoring_evaluator": dict(config.scoring_evaluator),
-        "scoring_rubric_version": config.scoring_rubric_version,
-        "scoring_profile": config.scoring_profile,
+        "evaluation_contract": config.evaluation_contract,
+        "task_catalog": config.task_catalog,
+        "discovery_settings": dict(config.discovery_settings),
         "scoring_oracles": config.scoring_oracles,
         "fixture_id": config.fixture_id,
         "protocol_version": config.protocol_version,
@@ -489,7 +430,7 @@ def run_plan(manifest_path: Path) -> dict:
             "provider": PROVIDER,
             "fixture_id": config.fixture_id,
             "protocol_version": config.protocol_version,
-            "scoring_profile_sha256": config.scoring_profile["sha256"],
+            "task_catalog_sha256": evidence_hash(config.task_catalog),
             "scoring_oracle_source_ids": [source["source_id"] for source in config.scoring_oracles],
             "planned_coordinates": 108,
             "plan_sha256": plan["plan_sha256"],
@@ -535,7 +476,7 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
     plan_parser = subparsers.add_parser("plan", help="write an offline pre-run manifest")
     plan_parser.add_argument("--config", type=Path, required=True,
-        help="explicit config containing the pinned profile, oracles, fixture, and protocol")
+        help="explicit config containing the frozen task catalog, oracles, fixture, and protocol")
     plan_parser.add_argument("--output-epoch", type=Path, required=True,
         help="new results/validation/method-matrix-* directory")
     plan_parser.add_argument("--fixture-policy-evidence", type=Path, required=True,

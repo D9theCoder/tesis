@@ -45,7 +45,7 @@ a separately identified future epoch.
 - Candidate order: generated candidates first; use static candidates after the generated route fails. Freeze the precise fallback trigger and order before execution.
 - Requested next experiment: **2 models** — DeepSeek V4.1 Flash 1017 at max reasoning and GPT-6 Luna at max reasoning; all **3 surfaces × 3 security levels × both conditions (`linear_hybrid`, `akg_guided_hybrid`) × hybrid payloads × 3 repetitions**. Orchestrator selects methods naturally; no forced-method runs in the primary experiment. Total: **108 runs**. Store traceable run artifacts under `results/runs/<epoch_id>/` for discovery by tesis-web.
 - **Current owner direction:** "I APPROVE EVERYTHING" settles routine permissions for the currently proposed work; do not repeatedly request yes/no approval. This supersedes the earlier permission hold, not containment, evidence or technical readiness gates. No execution occurs merely by recording this decision.
-- **2A — answered:** the [existing questionnaire is now a decision record](../active/AUTORESEARCH_RANKING_APPROVAL_QUESTIONS.md). Defaults are accepted; the remaining Access Control interpretation is resolved as option A.
+- **2A — answered:** the [existing questionnaire is now a decision record](../hanging/AUTORESEARCH_RANKING_APPROVAL_QUESTIONS.md). Defaults are accepted; the remaining Access Control interpretation is resolved as option A.
 - **2B — pricing direction recorded:** use the published GPT-6 Luna API prices for the study's API-equivalent cost accounting; do not reopen the OAuth-versus-API choice. Keep the existing authentication route. An API-priced estimate is not a verified OAuth invoice; preserve that distinction in implementation and reporting.
 - **2C — defaults approved:** prepare and bind the proposed measurement protocols using independent machine evidence. Protocol-metadata transcription and proof completeness are assistant work, not another owner questionnaire. Reuse repository evidence first; do not ask the owner to handcraft JSON.
 - **Owner decision (2026-10-31) — AI-scored artifacts:** when AI scoring is used, **no human scorer or human verifier is required**, and no routine manual artifact-validation sign-off is a scoring prerequisite. Optional human-scored modes are not prohibited, but the active workflow does not require them. Artifact grades rest on actual machine-recorded observations, receipts and control evidence; absent machine evidence stays unavailable or capped, and AI output alone is not proof. Historical `missing_human_payload_review` labels are retained unchanged as recorded findings; they mean no selected-authority final receipt was retained, not that manual review is required.
@@ -295,7 +295,7 @@ protocols. None comes from the scored baseline or requested new epoch.
 
 **Recorded owner decisions; no further questionnaire**
 
-The [decision record](../active/AUTORESEARCH_RANKING_APPROVAL_QUESTIONS.md) retains all 27
+The [decision record](../hanging/AUTORESEARCH_RANKING_APPROVAL_QUESTIONS.md) retains all 27
 entries. The owner's blanket approval accepts the proposed defaults; "yup i agree
 with A" resolves the remaining research interpretation:
 

@@ -327,8 +327,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             "Usage: python -m tesis run\n"
             "       python -m tesis auth login|status|models|logout [options]\n"
             "       python -m tesis export-observer --source-root ID=PATH [--review-root EPOCH=PATH] --output results/FILE.json\n"
+            "       python -m tesis review SOURCE [--decisions PATH] [--output-dir PATH]\n"
             "       python -m tesis doctor [--config config.yaml] [--live] [--json]\n"
-            "       python -m tesis study plan|freeze-profile|run|analyze [options]\n"
+            "       python -m tesis study plan|freeze-tasks|run|analyze [options]\n"
             "       python -m tesis run --dry-run [--config config.yaml]\n"
             "       python -m tesis run --headless --mode single|matrix [options]",
             file=sys.stderr,

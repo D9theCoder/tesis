@@ -1,5 +1,7 @@
 # Experiment Findings and Codebase Remediation Report
 
+**Historical measured report:** The source-bound observations and recommendations below retain their original epoch and acceptance scope. They do not prescribe current task evaluation or launch gates. See [current policy](summary_en.md).
+
 ## Scope
 
 This report summarizes the main codebase and methodology issues identified from the 324-run DVWA experiment stored under `results/thesis-experiment-2026-08-21-v2`. The matrix compared Linear and AKG-guided orchestration with GPT-5.6 Luna and DeepSeek V4 Flash. Every coordinate used `llm_mutation_only`.

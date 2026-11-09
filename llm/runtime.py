@@ -597,6 +597,9 @@ class CoordinateCallContext:
                 resolved_tokens = 8192 if base.get("reasoning_effort") else max_tokens
         if resolved_tokens is not None:
             base["max_tokens"] = int(resolved_tokens)
+        from evaluation.telemetry import provider_budget_active
+        if provider_budget_active():
+            base['max_retries'] = 0
         return provider, base, settings
 
     def append_record(self, record: dict[str, Any]) -> None:
@@ -982,6 +985,7 @@ class LLMRuntime:
         from tesis.runtime_events import redact_secrets
         evidence_context = dict(evidence_context or {})
         safe_input = redact_secrets(evidence_context.get('input', {}))
+        from evaluation.telemetry import provider_budget_active, enforce_provider_budget, TaskProviderBudgetExceeded
         provider, config, settings = context.role_config(role, max_tokens=max_tokens)
         retry_policy = RateLimitPolicy.from_config(config)
         pool, fingerprint = self._pool(role, provider, config)
@@ -1103,8 +1107,10 @@ class LLMRuntime:
         attempt_records: list[dict[str, Any]] = []
 
         def dispatch_once(client: Any, dispatch_mode: str) -> Any:
+            enforce_provider_budget(context, attempt_records)
             attempt = {"attempt_id": f"{call_id}:attempt-{len(attempt_records) + 1}",
-                       "structured_output_mode": dispatch_mode, "status": "started"}
+                       "structured_output_mode": dispatch_mode, "status": "started",
+                       "started_at": datetime.now(timezone.utc).isoformat()}
             attempt_records.append(attempt)
             started = perf_counter()
             try:
@@ -1123,6 +1129,7 @@ class LLMRuntime:
                 raise
             finally:
                 attempt["elapsed_ms"] = int((perf_counter() - started) * 1000)
+                attempt["ended_at"] = datetime.now(timezone.utc).isoformat()
 
         rate_limit_retry_count = 0
 
@@ -1132,7 +1139,14 @@ class LLMRuntime:
                 try:
                     return dispatch_once(client, dispatch_mode)
                 except Exception as exc:
+                    if isinstance(exc, TaskProviderBudgetExceeded):
+                        raise
                     attempt = attempt_records[-1]
+                    if provider_budget_active():
+                        try:
+                            enforce_provider_budget(context, attempt_records)
+                        except TaskProviderBudgetExceeded:
+                            raise exc
                     delay = retry_policy.delay(
                         exc, status_code=attempt["diagnostic"].get("status_code"),
                         retry_index=rate_limit_retry_count,
@@ -1294,6 +1308,19 @@ class LLMRuntime:
                     parsed = validator(parsed_raw)
                     usage_source = response
                 duration_ms = int((perf_counter() - started_at) * 1000)
+        except TaskProviderBudgetExceeded as exc:
+            record = {**base_record, **attempt_fields(), 'parse_status': 'budget_stopped',
+                      'validation_status': 'not_attempted', 'budget_stop_reason': exc.reason,
+                      'ended_at': datetime.now(timezone.utc).isoformat(),
+                      'elapsed_ms': int((perf_counter() - acquired_at) * 1000)}
+            if attempt_records and attempt_records[-1]['status'] == 'provider_error':
+                diagnostic = attempt_records[-1]['diagnostic']
+                record.update(parse_status='provider_error', error_type=diagnostic.get('error_type'),
+                              status_code=diagnostic.get('status_code'), error_message=diagnostic.get('message'))
+                record['failure'] = build_failure_envelope(record)
+            context.append_record(record)
+            context.emit_activity('llm.completed', call_id=call_id, record=record)
+            raise
         except Exception as exc:
             incomplete = output_incomplete or type(exc).__name__ == "LengthFinishReasonError"
             elapsed_ms = int((perf_counter() - acquired_at) * 1000)
@@ -1320,6 +1347,7 @@ class LLMRuntime:
             record = {
                 **base_record,
                 **attempt_fields(),
+                "ended_at": datetime.now(timezone.utc).isoformat(),
                 'validation_status': 'invalid',
                 'output_sha256': evidence_hash(redact_secrets(text)),
                 "queue_wait_ms": int((acquired_at - queued_at) * 1000),
@@ -1404,6 +1432,7 @@ class LLMRuntime:
         record = {
             **base_record,
             **attempt_fields(),
+            "ended_at": datetime.now(timezone.utc).isoformat(),
             'validation_status': 'valid', 'output': redact_secrets(parsed),
             'output_sha256': evidence_hash(redact_secrets(parsed)),
             "queue_wait_ms": int((acquired_at - queued_at) * 1000),

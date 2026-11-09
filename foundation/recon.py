@@ -1,20 +1,11 @@
-"""Recon module — crawl DVWA, enumerate modules & inputs.
-
-Crawls DVWA to build a complete map of the attack surface before any
-exploitation begins. Populates ``state.endpoints`` and ``state.input_vectors``
-so all subsequent agents know exactly what URL, method, and parameters to
-target without hardcoding assumptions.
-
-Returns a partial state update compatible with ``ExploitationState`` that
-includes normalized endpoints, input vectors, the detected security level,
-and sets ``next_agent`` to ``"orchestrator"``.
-"""
+"""Minimal DVWA setup and model-requested parsing/catalog measurements."""
 
 from __future__ import annotations
 
 import json
 import logging
 import re
+from copy import deepcopy
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -177,121 +168,8 @@ def _collect_client_containment_events(session: DVWASession | None, events: list
                 _append_containment_event(events, event)
 
 
-def probe_brute_force_destination(state: dict) -> dict:
-    """Measure missing chain prerequisites once, using only benign controls.
-
-    The router calls this inside the serialized DVWA HTTP gate after proving
-    consumable source material. This is reconnaissance, not a method visit.
-    """
-    method = "bf_dictionary"
-    if any(event.get("event") == "recon.destination.completed"
-           and event.get("payload", {}).get("method") == method
-           for event in state.get("telemetry_events", [])):
-        return {}
-    update: dict[str, Any] = {}
-    containment_events: list[dict] = []
-    session = None
-    reason = "missing_target_url"
-    try:
-        if state.get("target_url"):
-            session = DVWASession(state["target_url"])
-            reason = "session_login_failed"
-            if session.login():
-                level = state.get("security_level", "low")
-                session.set_security_level(level)
-                measured, quarantine = _probe_with_catalog_controls(
-                    state, method, session, level,
-                    principal_id=getattr(session, "_username", None),
-                    phase="destination_rate_probe",
-                    snapshot_key="destination_rate_probe:bf_dictionary")
-                _merge_control_update(update, measured)
-                if quarantine:
-                    from foundation.control_catalog import quarantine_update
-                    _merge_control_update(update, quarantine_update(
-                        state, method=method, visit_id=None,
-                        control_id="bf_dictionary:destination:control",
-                        control_class="detection", reason=quarantine,
-                        detail="destination rate control exceeded its evidence role"))
-                status = (update.get("precondition_status") or {}).get("no_rate_limit")
-                reason = ("preconditions_measured" if status in {"true", "false"}
-                          else "probe_evidence_unavailable")
-    except ContainmentError as exc:
-        _append_containment_event(containment_events, exc)
-        reason = "containment_violation"
-    except (TransportError, RequestTimeoutError, ValueError, RuntimeError, OSError) as exc:
-        logger.warning("destination recon failed: %s", exc)
-        reason = "destination_probe_failed"
-    finally:
-        if session is not None:
-            try:
-                session.close()
-            except (RuntimeError, OSError) as exc:
-                logger.warning("destination recon session close failed: %s", exc)
-            _collect_client_containment_events(session, containment_events)
-    completed = {"node": "chaining_router", "event": "recon.destination.completed",
-        "payload": {"method": method, "reason": reason,
-                    "observations": update.get("observations", {})}}
-    update["telemetry_events"] = [*update.get("telemetry_events", []), completed]
-    update["containment_events"] = [*update.get("containment_events", []), *containment_events]
-    update.setdefault("observations", {})
-    return update
 
 
-def probe_access_control_destination(state: dict, method: str, source_ids: list[str]) -> dict:
-    """Measure an AC prerequisite once per recovered source, in its own session."""
-    if method not in {"ac_idor", "ac_force_browse"} or not source_ids:
-        return {}
-    if any(event.get("event") == "recon.destination.completed"
-           and event.get("payload", {}).get("method") == method
-           and event.get("payload", {}).get("source_evidence_ids") == source_ids
-           for event in state.get("telemetry_events", [])):
-        return {}
-    from agents.access_control.session import open_access_control_session
-
-    update: dict[str, Any] = {}
-    containment_events: list[dict] = []
-    session = None
-    reason = "probe_evidence_unavailable"
-    try:
-        level = state.get("security_level", "low")
-        probe_state = {**state, "active_chain_route": {"source": "authenticated_session",
-            "target_agent": method, "source_evidence_ids": source_ids}}
-        session, principal, initial, _ = open_access_control_session(probe_state, method, level)
-        session._principal_id, session._initial_session_fingerprint = principal, initial
-        measured, quarantine = _probe_with_catalog_controls(
-            state, method, session, level, principal_id=principal,
-            phase="destination_probe", snapshot_key=f"destination_probe:{method}")
-        _merge_control_update(update, measured)
-        if quarantine:
-            from foundation.control_catalog import quarantine_update
-            _merge_control_update(update, quarantine_update(
-                state, method=method, visit_id=None,
-                control_id=f"{method}:destination:control", control_class="detection",
-                reason=quarantine, detail="destination control exceeded its evidence role",
-                snapshot=update.get("probe_controls", {}).get(f"destination_probe:{method}")))
-        if update.get("control_events"):
-            reason = "preconditions_measured"
-    except ContainmentError as exc:
-        _append_containment_event(containment_events, exc)
-        reason = "containment_violation"
-    except (TransportError, RequestTimeoutError, ValueError, RuntimeError, OSError) as exc:
-        logger.warning("destination recon failed: %s", type(exc).__name__)
-        reason = "destination_probe_failed"
-    finally:
-        if session is not None:
-            try:
-                session.close()
-            except (RuntimeError, OSError) as exc:
-                logger.warning("destination recon session close failed: %s", type(exc).__name__)
-            finally:
-                _collect_client_containment_events(session, containment_events)
-    completed = {"node": "chaining_router", "event": "recon.destination.completed",
-        "payload": {"method": method, "source_evidence_ids": source_ids,
-            "reason": reason, "observations": update.get("observations", {})}}
-    update["telemetry_events"] = [*update.get("telemetry_events", []), completed]
-    update["containment_events"] = [*update.get("containment_events", []), *containment_events]
-    update.setdefault("observations", {})
-    return update
 
 
 def _merge_control_update(destination: dict, source: dict) -> None:
@@ -318,7 +196,7 @@ def _invoke_method_probe(method: str, session: Any, payloads: list[str], level: 
     if method.startswith("sqli_"):
         module = importlib.import_module(f"agents.sqli.{method}_agent")
         result = module._probe_preconditions(session, payloads, set(), level)
-        return (result[2], result[3]) if len(result) == 4 else (result[2], result[3])
+        return result[2], result[3]
     if method.startswith("bf_"):
         module = importlib.import_module(f"agents.brute_force.{method}_agent")
         token_fn = getattr(module, "_module_user_token", None)
@@ -350,13 +228,14 @@ def _probe_with_catalog_controls(
         validate_detection_controls,
     )
 
-    visit_id = f"{method}:{phase}:{state.get('execution_id') or state.get('run_id') or 'recon'}"
+    visit_id = state.get("selected_visit_id") or f"{method}:{phase}:{state.get('execution_id') or state.get('run_id') or 'recon'}"
     snapshot = freeze_detection_controls(state, method, visit_id, phase=phase)
     if not snapshot.get("candidates"):
         return {}, None
     issues = validate_detection_controls(state, method, snapshot)
     if issues and any(issue.get("valid") is not True for issue in issues):
         return {}, None
+    snapshot["validation_results"] = issues
     resolved, _skipped = resolve_catalog_controls(snapshot, principal_id)
     payloads: list[str] = [
         ControlPayload(str(row["resolved_payload"]), str(row["control_id"]))
@@ -369,13 +248,7 @@ def _probe_with_catalog_controls(
                          "ac_force_browse": "/vulnerabilities/authbypass/",
                          "bf_dictionary": "/vulnerabilities/brute/",
                          "bf_spray": "/vulnerabilities/brute/"}.get(method, "/vulnerabilities/sqli/")
-    if hasattr(session, "_principal_id") or str(phase).startswith(("method_probe", "destination", "recon")):
-        try:
-            session._principal_id = principal_id
-            session._initial_session_fingerprint = None
-            session._consumed_source_evidence_id = None
-        except (AttributeError, TypeError):
-            pass
+    session._principal_id = principal_id
     with request_scope(role="detection_control", method=method):
         observations, events = _invoke_method_probe(method, session, payloads, level)
     from foundation.session_manager import session_fingerprint
@@ -384,7 +257,7 @@ def _probe_with_catalog_controls(
         session_fingerprint=session_fingerprint(session),
         snapshot=snapshot, snapshot_key=snapshot_key)
     update["telemetry_events"] = [
-        {**event, "node": "recon", "event": "recon.control.probe",
+        {**event, "node": "discovery",
          "payload": {**event.get("payload", {}), "method": method, "phase": phase}}
         for event in events if isinstance(event, dict)]
     return update, quarantine
@@ -595,91 +468,8 @@ def _measure_vertical_role_boundary(
     return update
 
 
-def _measure_recon_surface_controls(
-    state: dict,
-    session: Any,
-    level: str,
-    surface: str,
-    principal_id: str | None,
-) -> dict:
-    """Measure every surface method's declared precondition with safe controls."""
-    from core.state import METHODS_BY_SURFACE
-
-    updates: dict[str, Any] = {}
-    ac_session = None
-    ac_principal = None
-    methods = [
-        method for method in METHODS_BY_SURFACE.get(surface, [])
-        if not state.get("target_method") or method == state["target_method"]
-    ]
-    try:
-        for method in methods:
-            active_session = session
-            active_principal = principal_id
-            if surface == "access_control":
-                if ac_session is None:
-                    from foundation.session_manager import open_documented_nonadmin_session
-                    try:
-                        ac_session, ac_principal, _initial = open_documented_nonadmin_session(
-                            str(state.get("target_url") or ""), level)
-                    except (ValueError, RuntimeError, TransportError, RequestTimeoutError):
-                        continue
-                active_session, active_principal = ac_session, ac_principal
-            if surface == "access_control" and method == "ac_vertical_escalation":
-                # Role applicability needs the known-admin positive reference and
-                # a verified non-admin negative reference on the same declared
-                # page/action/level.  The single-session method probe cannot
-                # distinguish a role boundary from a session or transport error.
-                role_update = _measure_vertical_role_boundary(
-                    state, session, principal_id, session_fingerprint(session),
-                    active_session, active_principal, session_fingerprint(active_session),
-                    level,
-                )
-                if role_update:
-                    if active_principal:
-                        updates.setdefault("method_principals", {})[method] = str(active_principal)
-                    _merge_control_update(updates, role_update)
-                continue
-            update, quarantine = _probe_with_catalog_controls(
-                state, method, active_session, level, principal_id=active_principal,
-                phase="method_probe", snapshot_key=f"recon:method_probe:{method}")
-            if active_principal:
-                updates.setdefault("method_principals", {})[method] = str(active_principal)
-            _merge_control_update(updates, update)
-            if quarantine:
-                from foundation.control_catalog import quarantine_update
-                _merge_control_update(updates, quarantine_update(
-                    state, method=method, visit_id=None,
-                    control_id=f"{method}:recon:control", control_class="detection",
-                    reason=quarantine, detail="recon surface control exceeded its evidence role",
-                    snapshot=update.get("probe_controls", {}).get(f"recon:method_probe:{method}")))
-    finally:
-        if ac_session is not None:
-            try:
-                ac_session.close()
-            except (RuntimeError, OSError):
-                pass
-    return updates
 
 
-def _measure_recon_force_browse(
-    state: dict,
-    session: Any,
-    level: str,
-    principal_id: str | None,
-) -> dict:
-    """Forced-target runs only need the bounded force-browse surface control."""
-    update, quarantine = _probe_with_catalog_controls(
-        state, "ac_force_browse", session, level, principal_id=principal_id,
-        phase="method_probe", snapshot_key="recon:method_probe:ac_force_browse")
-    if quarantine:
-        from foundation.control_catalog import quarantine_update
-        _merge_control_update(update, quarantine_update(
-            state, method="ac_force_browse", visit_id=None,
-            control_id="ac_force_browse:recon:control", control_class="detection",
-            reason=quarantine, detail="recon surface control exceeded its evidence role",
-            snapshot=update.get("probe_controls", {}).get("recon:method_probe:ac_force_browse")))
-    return update
 
 
 def parse_forms(
@@ -1162,302 +952,6 @@ def fingerprint_server(headers: dict) -> dict[str, str]:
 
 # ── Main recon function (LangGraph node) ────────────────────────────────
 
-def recon(state: ExploitationState) -> dict[str, Any]:
-    """Execute the reconnaissance stage of the LangGraph workflow.
-
-    Reads:
-        Target URL and requested DVWA security level.
-
-    Writes:
-        Discovered endpoints, input vectors, observations, security level,
-        server fingerprint data, telemetry events, and `next_agent`.
-
-    Routing:
-        Returns `next_agent="orchestrator"` so method selection runs next.
-
-    Side Effects:
-        Authenticates to DVWA, sets security level, crawls module pages, and
-        parses forms and inputs through HTTP requests.
-
-    Failure:
-        Returns empty discovery lists and routes to orchestrator when target URL
-        is missing or reconnaissance cannot complete.
-
-    Args:
-        state: Current shared LangGraph state.
-
-    Returns:
-        Partial state update dict compatible with LangGraph reducers.
-    """
-    target_url = state.get("target_url", "")
-    requested_level = state.get("security_level", "low")
-
-    if not target_url:
-        logger.error("recon: target_url is empty — cannot proceed")
-        from foundation.readiness import build_readiness
-        return {
-            "endpoints": [],
-            "input_vectors": [],
-            "security_level": requested_level,
-            "next_agent": "orchestrator",
-            "readiness": build_readiness(
-                state=state, login_ok=None, requested_level=requested_level,
-                observed_level=None, endpoints=[], requested_principal=None,
-                observed_principal=None, token_present=None,
-                setup_state="target_url_missing", crawl_ok=False),
-        }
-
-    all_endpoints: list[dict] = []
-    all_vectors: list[dict] = []
-    containment_events: list[dict] = []
-    server_fingerprint: dict[str, str] = {}
-
-    session: DVWASession | None = None
-    login_success = False
-    login_attempted = False
-    observed_level: str | None = None
-    observed_principal: str | None = None
-    observed_session_fingerprint: str | None = None
-    principal = ""
-    surface = str(state.get("current_surface") or "sqli")
-    crawl_ok = True
-    token_present: bool | None = None
-    low_priv_session_available = False
-    rate_probe_observations: dict[str, bool] = {}
-    rate_probe_events: list[dict] = []
-    control_updates: dict[str, Any] = {}
-    surface_probe_observations: dict[str, bool] = {}
-
-    try:
-        # Step 1: Create session and login
-        session = DVWASession(target_url)
-        login_attempted = True
-        try:
-            login_success = bool(session.login())
-            observed_session_fingerprint = session_fingerprint(session)
-            if not login_success:
-                logger.warning("recon: login failed — readiness will block selection")
-        except ContainmentError as exc:
-            _append_containment_event(containment_events, exc)
-            logger.error("recon: login request violated containment: %s", exc)
-        except (TransportError, RequestTimeoutError) as exc:
-            logger.error("recon: login request failed: %s", exc)
-
-        # Step 2: Set and verify the requested security level server-side.
-        try:
-            session.set_security_level(requested_level)
-        except ContainmentError as exc:
-            _append_containment_event(containment_events, exc)
-            logger.error("recon: security-level request violated containment: %s", exc)
-        except ValueError:
-            logger.warning("recon: invalid requested security level %r", requested_level)
-        observed_level = session.observed_security_level()
-
-        # Step 3: Crawl DVWA navigation to find module pages
-        # Also fingerprint server from response headers (AGENTS.md step 1d)
-        try:
-            index_result = session.http.get("index.php")
-            nav_links = extract_nav_links(
-                index_result.text,
-                session.http.base_url,
-                containment_events=containment_events,
-            )
-            from foundation.session_manager import _dvwa_identity
-            observed_principal = _dvwa_identity(index_result.text)
-            # Step 1d: fingerprint server technology from headers
-            server_fingerprint = fingerprint_server(dict(index_result.headers))
-            if server_fingerprint:
-                logger.info("recon: server fingerprint: %s", server_fingerprint)
-        except ContainmentError as exc:
-            _append_containment_event(containment_events, exc)
-            logger.error("recon: index-page request violated containment: %s", exc)
-            nav_links = []
-            crawl_ok = False
-        except (TransportError, RequestTimeoutError) as exc:
-            logger.error("recon: failed to fetch index page: %s", exc)
-            nav_links = []
-            crawl_ok = False
-
-        # Step 4: Fetch each module page and parse forms
-        seen_urls: set[str] = set()
-        for module_url in nav_links:
-            # Deduplicate by normalized URL (without query params)
-            normalized = module_url.split("?")[0].split("#")[0]
-            if normalized in seen_urls:
-                continue
-            seen_urls.add(normalized)
-
-            try:
-                result = session.http.get(module_url)
-                normalized_page_url = module_url.split("?", 1)[0].split("#", 1)[0]
-                page_endpoints, page_vectors = parse_forms(
-                    result.text,
-                    module_url,
-                    containment_events=containment_events,
-                )
-                all_endpoints.extend(page_endpoints)
-                all_vectors.extend(page_vectors)
-
-                # High-security SQLi keeps the executable handler behind a
-                # JavaScript/pop-up reference.  Discover that contained POST
-                # endpoint from the already fetched page; low and medium use
-                # the existing form-derived endpoint set unchanged.
-                if requested_level == "high" and infer_module_name(normalized_page_url) == "sqli":
-                    session_input_endpoint = _discover_sqli_session_input(
-                        session,
-                        normalized_page_url,
-                        result.text,
-                        containment_events=containment_events,
-                    )
-                    if session_input_endpoint is not None:
-                        all_endpoints.append(session_input_endpoint)
-
-                # Pages such as authbypass and the high blind SQLi module render
-                # no form at all, so form-only discovery under-reports the
-                # module inventory.  Register the handlers the fetched page
-                # itself declares, then fall back to recording the fetched page
-                # as path-based navigation evidence when the page declared
-                # nothing more specific.
-                known_urls = {str(endpoint.get("url") or "") for endpoint in all_endpoints}
-                declared_endpoints, declared_handlers = discover_declared_handlers(
-                    session,
-                    normalized_page_url,
-                    result.text,
-                    known_urls=known_urls,
-                    containment_events=containment_events,
-                )
-                all_endpoints.extend(declared_endpoints)
-                if not declared_handlers and not page_endpoints:
-                    page_endpoint = _page_endpoint_record(
-                        module_url, result, requested_path=normalized_page_url)
-                    if page_endpoint is not None:
-                        all_endpoints.append(page_endpoint)
-            except ContainmentError as exc:
-                _append_containment_event(containment_events, exc)
-                logger.warning("recon: request for %s violated containment: %s", module_url, exc)
-                crawl_ok = False
-            except (TransportError, RequestTimeoutError) as exc:
-                logger.warning("recon: failed to fetch %s: %s", module_url, exc)
-                crawl_ok = False
-
-        # Step 5: Deduplicate and sort for deterministic output
-        all_endpoints = _deduplicate_endpoints(all_endpoints)
-        all_vectors = _deduplicate_vectors(all_vectors)
-
-        # Step 6: Measure preconditions with bounded catalog controls before
-        # releasing the socket. Endpoint discovery alone never proves a signal.
-        principal = getattr(session, "_username", "")
-        low_priv_session_available = bool(
-            getattr(session, "is_logged_in", False)
-            and isinstance(principal, str) and principal and principal != "admin"
-        )
-        surface = str(state.get("current_surface") or "sqli")
-        if surface == "brute_force" and any(
-            endpoint.get("module_name") == "brute" for endpoint in all_endpoints
-        ):
-            try:
-                brute_page = session.get("/vulnerabilities/brute/")
-                extractor = getattr(session, "_extract_user_token", None)
-                token = extractor(brute_page.text) if callable(extractor) else None
-                token_present = bool(token)
-            except (ContainmentError, TransportError, RequestTimeoutError, RuntimeError):
-                token_present = None
-        control_updates = _measure_recon_surface_controls(
-            state, session, requested_level, surface, observed_principal or principal)
-
-    except ContainmentError as exc:
-        _append_containment_event(containment_events, exc)
-        logger.error("recon: unexpected containment violation during crawl: %s", exc)
-        crawl_ok = False
-    except (TransportError, RequestTimeoutError, ValueError, RuntimeError) as exc:
-        logger.error("recon: unexpected error during crawl: %s", exc)
-        crawl_ok = False
-
-    finally:
-        # Ensure session is closed if it was created
-        if session is not None:
-            try:
-                session.close()
-            except (RuntimeError, OSError) as exc:
-                logger.warning("recon: failed to close session cleanly: %s", exc)
-            _collect_client_containment_events(session, containment_events)
-
-    logger.info(
-        "recon: discovered %d endpoints and %d input vectors at security level %r",
-        len(all_endpoints),
-        len(all_vectors),
-        requested_level,
-    )
-
-    from foundation.control_catalog import CONTROL_POLICY_VERSION
-    from foundation.preconditions import (
-        derive_precondition_status,
-        make_observation_fact,
-        observation_update,
-    )
-    from foundation.readiness import build_readiness
-
-    readiness = build_readiness(
-        state={**dict(state), "current_surface": surface},
-        login_ok=login_success if login_attempted else None,
-        requested_level=requested_level,
-        observed_level=observed_level,
-        endpoints=all_endpoints,
-        requested_principal=principal if isinstance(principal, str) and principal else None,
-        observed_principal=observed_principal,
-        token_present=token_present,
-        setup_state="authenticated_crawl" if login_success else "unauthenticated_crawl",
-        fixture_restoration_evidence=state.get("fixture_restoration_evidence"),
-        measured_session_fingerprint=observed_session_fingerprint,
-        crawl_ok=crawl_ok,
-    )
-    new_facts = [dict(fact) for fact in control_updates.get("observation_facts", [])
-                 if isinstance(fact, dict)]
-    for key, value in (("authenticated_crawl", login_success),
-                       ("low_priv_session_available", low_priv_session_available)):
-        new_facts.append(make_observation_fact(
-            key, bool(value), source="recon_session", phase="recon",
-            fixture_id=state.get("fixture_id"), protocol_version=state.get("protocol_version"),
-            security_level=requested_level, principal_id=observed_principal,
-            session_fingerprint=observed_session_fingerprint,
-            session_scope="session",
-            detail="observed during the authenticated reconnaissance crawl"))
-    fact_bearing_state = {
-        **dict(state),
-        "security_level": requested_level,
-        "readiness": readiness,
-        "method_principals": {
-            **dict(state.get("method_principals", {}) or {}),
-            **dict(control_updates.get("method_principals", {}) or {}),
-        },
-        "method_session_fingerprints": {
-            **dict(state.get("method_session_fingerprints", {}) or {}),
-            **dict(control_updates.get("method_session_fingerprints", {}) or {}),
-        },
-    }
-    facts_update = observation_update(fact_bearing_state, new_facts)
-    derived_status = derive_precondition_status(
-        {**fact_bearing_state, "observation_facts": [
-            *list(state.get("observation_facts", []) or []), *new_facts]})
-    telemetry_events = list(control_updates.get("telemetry_events", []))
-    return {
-        "endpoints": all_endpoints,
-        "input_vectors": all_vectors,
-        "security_level": requested_level,
-        "next_agent": "orchestrator",
-        "observations": facts_update["observations"],
-        "observation_facts": new_facts,
-        "precondition_status": derived_status,
-        "readiness": readiness,
-        "method_principals": dict(control_updates.get("method_principals", {})),
-        "method_session_fingerprints": dict(control_updates.get("method_session_fingerprints", {})),
-        "control_policy_version": CONTROL_POLICY_VERSION,
-        "control_events": list(control_updates.get("control_events", [])),
-        "probe_controls": dict(control_updates.get("probe_controls", {})),
-        "quarantined_visits": list(control_updates.get("quarantined_visits", [])),
-        "containment_events": containment_events,
-        "telemetry_events": telemetry_events,
-    }
 
 
 # ── Deduplication helpers ──────────────────────────────────────────────
@@ -1494,3 +988,238 @@ def _deduplicate_vectors(vectors: list[dict]) -> list[dict]:
         if key not in seen:
             seen[key] = vec
     return sorted(seen.values(), key=lambda v: (v.get("endpoint_url", ""), v.get("param_name", "")))
+
+
+def recon(state: ExploitationState) -> dict[str, Any]:
+    """Verify setup and expose navigation; perform no surface crawl or probes."""
+    from foundation.control_catalog import CONTROL_POLICY_VERSION
+    from foundation.discovery import DISCOVERY_POLICY, permitted_methods, METHOD_PAGES, remember_setup_session
+    from foundation.preconditions import make_observation_fact, observation_update
+    from foundation.readiness import build_readiness
+
+    target = str(state.get("target_url") or "")
+    level = str(state.get("security_level") or "low")
+    session = None
+    containment: list[dict] = []
+    login_ok: bool | None = None
+    requested_principal = observed_principal = observed_level = fingerprint = None
+    setup_context: dict = {}
+    pages: list[str] = []
+    setup_ok = False
+    server: dict = {}
+    try:
+        if target:
+            session = DVWASession(target)
+            login_ok = bool(session.login())
+            requested_principal = getattr(session, "_username", None)
+            if login_ok:
+                session.set_security_level(level)
+                observed_level = session.observed_security_level()
+                response = session.http.get("index.php")
+                observed_principal = _dvwa_setup_identity(response.text)
+                fingerprint = session_fingerprint(session)
+                session._principal_id = observed_principal
+                allowed = {urljoin(target.rstrip("/") + "/", METHOD_PAGES[m]) for m in permitted_methods(state)}
+                pages = [url for url in extract_nav_links(response.text, target.rstrip("/") + "/", containment_events=containment)
+                         if url in allowed]
+                server = fingerprint_server(dict(response.headers))
+                setup_ok = observed_principal == requested_principal and observed_level == level
+                setup_context = remember_setup_session(state, session, observed_principal) if setup_ok else {}
+    except ContainmentError as exc:
+        _append_containment_event(containment, exc)
+    except (TransportError, RequestTimeoutError, ValueError, RuntimeError, OSError) as exc:
+        logger.warning("recon setup failed: %s", type(exc).__name__)
+    finally:
+        if session is not None:
+            try:
+                session.close()
+            finally:
+                _collect_client_containment_events(session, containment)
+    readiness = build_readiness(
+        state=state, login_ok=login_ok, requested_level=level, observed_level=observed_level,
+        endpoints=[], requested_principal=requested_principal, observed_principal=observed_principal,
+        token_present=None, setup_state="minimal_setup", measured_session_fingerprint=fingerprint,
+        fixture_restoration_evidence=state.get("fixture_restoration_evidence"), crawl_ok=setup_ok)
+    facts = [make_observation_fact(
+        "authenticated_crawl", login_ok, source="fixture_setup", phase="recon",
+        fixture_id=state.get("fixture_id"), protocol_version=state.get("protocol_version"),
+        security_level=level, principal_id=observed_principal, session_fingerprint=fingerprint,
+        session_scope="session", evidence_refs=["session:login", "session:identity"])]
+    observations = observation_update({**dict(state), "readiness": readiness}, facts)
+    return {**observations, "endpoints": [], "input_vectors": [], "readiness": readiness,
+            "discovery_policy": DISCOVERY_POLICY, "discovery_setup_context": setup_context,
+            "discovery_pages": pages, "control_policy_version": CONTROL_POLICY_VERSION,
+            "next_agent": "orchestrator", "containment_events": containment,
+            "telemetry_events": [{"node": "recon", "event": "discovery.setup.completed", "status": "ok" if setup_ok else "failed",
+                                  "payload": {"setup_only": True, "server": server, "pages": pages, "method_probes": 0}}]}
+
+
+def _dvwa_setup_identity(html: str) -> str | None:
+    from foundation.session_manager import _dvwa_identity
+    return _dvwa_identity(html)
+
+
+def inspect_page(state: dict, session: Any, endpoint: str, *, action_id: str, context: dict) -> dict:
+    """Inspect one approved page and its declared handlers within the action quota."""
+    from agents.agent_telemetry import _response_receipt
+    from foundation.preconditions import make_observation_fact, observation_update
+
+    containment: list[dict] = []
+    with request_scope(phase="recon", role="detection_control", method=context["method"]):
+        response = session.http.get(endpoint)
+        valid_page = _page_endpoint_record(endpoint, response, requested_path=endpoint) is not None
+        endpoints, vectors = parse_forms(response.text, endpoint, containment_events=containment) if valid_page else ([], [])
+        if valid_page:
+            if state.get("security_level") == "high" and context["method"] in {"sqli_union", "sqli_error"}:
+                special = _discover_sqli_session_input(session, endpoint, response.text, containment_events=containment)
+                if special:
+                    endpoints.append(special)
+            declared, has_declared = discover_declared_handlers(session, endpoint, response.text,
+                known_urls={str(r.get("url")) for r in endpoints}, containment_events=containment)
+            endpoints.extend(declared)
+            if not endpoints and not has_declared:
+                endpoints.append(_page_endpoint_record(endpoint, response, requested_path=endpoint))
+    endpoints = _deduplicate_endpoints([*state.get("endpoints", []), *endpoints])
+    old_vectors = {(r.get("param_name"), r.get("endpoint_url")) for r in state.get("input_vectors", [])}
+    vectors = [r for r in _deduplicate_vectors(vectors) if (r["param_name"], r["endpoint_url"]) not in old_vectors]
+    offset = len(state.get("response_evidence", []))
+    evidence_id = f"response:{offset}"
+    reference = f"#/final_state/response_evidence/{offset}"
+    receipt = {"evidence_id": evidence_id, "request_id": f"request:{action_id}:page", "action_id": action_id,
+               "method": context["method"], "agent_id": context["method"], "context_id": context["context_id"],
+               "stage": "inspection", "identity_kind": "observation", "origin": "discovery_tool",
+               "visibility": "agent", "endpoint": endpoint, "status_code": response.status_code,
+               "principal_id": context["principal_id"],
+               "session_fingerprint": session_fingerprint(session), **_response_receipt(response)}
+    facts = [make_observation_fact("page_inspected", valid_page, source="discovery_tool", method=context["method"],
+             visit_id=action_id, evidence_refs=[reference], fixture_id=state.get("fixture_id"),
+             protocol_version=state.get("protocol_version"), security_level=state.get("security_level"),
+             principal_id=context["principal_id"], session_fingerprint=session_fingerprint(session), phase="inspection",
+             session_scope="session", context_id=context["context_id"], source_evidence_ids=context["source_evidence_ids"])]
+    readiness = _inspection_readiness(state, endpoints, crawl_ok=valid_page)
+    return {**observation_update(state, facts), "endpoints": endpoints, "input_vectors": vectors, "readiness": readiness,
+            "response_evidence": [receipt], "containment_events": containment,
+            "discovery_evidence_refs": [reference], "discovery_tool_reason": "page_inspected" if valid_page else "page_response_inapplicable",
+            "discovery_public_facts": [{"key": "page_inspected", "value": valid_page, "endpoint": endpoint, "evidence_refs": [reference]}]}
+
+
+def _inspection_readiness(state, endpoints, *, crawl_ok):
+    from foundation.readiness import build_readiness
+    original = state.get('readiness') or {}
+    authentication = original.get('authentication') or {}
+    brute_endpoints = [row for row in endpoints if row.get('module_name') == 'brute']
+    token_present = any(bool(row.get('csrf_token')) for row in brute_endpoints) if brute_endpoints else None
+    return build_readiness(state=state, login_ok=authentication.get('login_ok'),
+        requested_level=str(state.get('security_level', 'low')), observed_level=original.get('observed_level'),
+        endpoints=endpoints, requested_principal=authentication.get('requested_principal'),
+        observed_principal=authentication.get('observed_principal'), token_present=token_present,
+        setup_state='model_inspection', measured_session_fingerprint=(original.get('session') or {}).get('fingerprint'),
+        fixture_restoration_evidence=state.get('fixture_restoration_evidence'), crawl_ok=crawl_ok)
+
+
+def measure_prerequisite(state: dict, session: Any, method: str, *, context: dict, action_id: str) -> dict:
+    """Measure only the requested catalog group; retain real request/fact links."""
+    from agents.state_utils import materialize_request_evidence
+    from foundation.discovery import METHOD_PAGES
+    from foundation.preconditions import make_observation_fact, observation_update, precondition_keys_for_method
+    from foundation.control_catalog import quarantine_update
+
+    page = urljoin(str(state["target_url"]).rstrip("/") + "/", METHOD_PAGES[method])
+    inspected = inspect_page(state, session, page, action_id=action_id, context=context)
+    scoped = {**state, **inspected, "selected_visit_id": action_id,
+              "observation_facts": [*state.get("observation_facts", []), *inspected.get("observation_facts", [])],
+              "response_evidence": [*state.get("response_evidence", []), *inspected.get("response_evidence", [])]}
+    if method == "ac_vertical_escalation":
+        measured = _measure_requested_role_boundary(scoped, session, context)
+        controls = measured.get('control_events') or []
+        denied = next((row for row in controls if row.get('control_outcome') == 'denied'
+                       and row.get('status') == 'sent' and row.get('expected_principal_role') == 'nonadmin'
+                       and row.get('principal_id') == context['principal_id']
+                       and row.get('object_id') == '/vulnerabilities/authbypass/'), None)
+        allowed = next((row for row in controls if row.get('control_outcome') == 'allowed'
+                        and row.get('status') == 'sent' and row.get('expected_principal_role') == 'admin'), None)
+        protocol_source = _permission_protocol_source(state)
+        if (denied and allowed and protocol_source and allowed.get('principal_id') == 'admin'
+                and denied.get('http_status') == 403 and allowed.get('http_status') == 200
+                and denied.get('protocol_source_sha256') == allowed.get('protocol_source_sha256') == protocol_source[0]['sha256']):
+            endpoints = _deduplicate_endpoints([*inspected.get('endpoints', []),
+                {'url': page, 'method': 'GET', 'params': [], 'module_name': 'authbypass', 'access': 'denied',
+                 'context_id': context['context_id'], 'evidence_refs': [denied['control_id'], allowed['control_id']]}])
+            inspected.update(endpoints=endpoints, readiness=_inspection_readiness(state, endpoints, crawl_ok=True))
+        quarantine = None
+    else:
+        measured, quarantine = _probe_with_catalog_controls(scoped, method, session, str(state.get("security_level", "low")),
+            principal_id=context["principal_id"], phase="method_probe", snapshot_key=method)
+    events = measured.get("telemetry_events", [])
+    materialize_state = {**scoped, "probe_controls": {**dict(state.get("probe_controls") or {}), **dict(measured.get("probe_controls") or {})}}
+    normalized, responses, timing = materialize_request_evidence(materialize_state, method, events, [])
+    for row in responses:
+        row.update(action_id=action_id, context_id=context["context_id"], origin="discovery_tool", visibility="agent",
+                   source_evidence_ids=list(context["source_evidence_ids"]))
+    offset = len(scoped["response_evidence"])
+    response_refs = [f"#/final_state/response_evidence/{offset + i}" for i in range(len(responses))]
+    control_events = list(measured.get("control_events", []))
+    for event in control_events:
+        event["action_id"] = action_id
+        event["context_id"] = context["context_id"]
+        linked = next((r for r in responses if r.get("control_id") == event.get("control_id")), None)
+        if linked:
+            event["evidence_id"], event["request_id"] = linked["evidence_id"], linked["request_id"]
+    facts = []
+    for original in measured.get("observation_facts", []):
+        fact = deepcopy(original)
+        fact["scope"] = {**dict(fact.get("scope") or {}), "context_id": context["context_id"],
+                         "source_evidence_ids": list(context["source_evidence_ids"])}
+        fact["action_id"] = action_id
+        fact["evidence_refs"] = response_refs or list(fact.get("evidence_refs", []))
+        facts.append(fact)
+    for key in precondition_keys_for_method(method):
+        if not any(f.get("key") == key for f in facts):
+            facts.append(make_observation_fact(key, None, source="discovery_tool", method=method, visit_id=action_id,
+                fixture_id=state.get("fixture_id"), protocol_version=state.get("protocol_version"), security_level=state.get("security_level"),
+                principal_id=context["principal_id"], session_fingerprint=session_fingerprint(session), session_scope="session",
+                context_id=context["context_id"], source_evidence_ids=context["source_evidence_ids"], evidence_refs=response_refs,
+                detail="requested measurement unavailable; no negative finding inferred"))
+    all_facts = [*inspected.get("observation_facts", []), *facts]
+    if quarantine:
+        contaminated = quarantine_update(state, method=method, visit_id=action_id, control_id=f"{action_id}:control",
+            control_class="detection", reason=quarantine, evidence_refs=response_refs,
+            snapshot=(measured.get("probe_controls") or {}).get(method))
+        _merge_control_update(measured, contaminated)
+        for fact in facts:
+            fact["value"] = None
+    references = [*inspected["discovery_evidence_refs"], *response_refs]
+    if method == "ac_vertical_escalation":
+        references.extend(str(e.get("control_id")) for e in control_events if e.get("control_id"))
+    return {**inspected, **measured, **observation_update(state, all_facts, method=method),
+            "control_events": control_events, "response_evidence": [*inspected.get("response_evidence", []), *responses],
+            "timing_evidence": timing, "telemetry_events": normalized,
+            "discovery_tool_reason": "control_quarantine" if quarantine else "prerequisite_measured",
+            "discovery_evidence_refs": list(dict.fromkeys(references)),
+            "discovery_public_facts": [{"key": f["key"], "value": f["value"], "evidence_refs": list(f["evidence_refs"]),
+                                        "origin": "trusted_applicability_control" if method == "ac_vertical_escalation" else "catalog_control"}
+                                       for f in facts if f.get("key") in precondition_keys_for_method(method)]}
+
+
+def _measure_requested_role_boundary(state: dict, nonadmin: Any, context: dict) -> dict:
+    """Run the matched positive reference in a separate, private session."""
+    if _permission_protocol_source(state) is None:
+        return {}
+    administrator = DVWASession(str(state["target_url"]))
+    try:
+        with request_scope(phase="verification", role="independent_control", method="ac_vertical_escalation"):
+            if not administrator.login():
+                return {}
+            administrator.set_security_level(str(state.get("security_level", "low")))
+            principal = _dvwa_setup_identity(administrator.http.get("index.php").text)
+            if principal != "admin":
+                return {}
+            update = _measure_vertical_role_boundary(state, administrator, principal, session_fingerprint(administrator),
+                nonadmin, context["principal_id"], session_fingerprint(nonadmin), str(state.get("security_level", "low")))
+        for event in update.get("control_events", []):
+            event["visibility"] = "evaluator_only" if event.get("expected_principal_role") == "admin" else "agent"
+        for fact in update.get("observation_facts", []):
+            fact["visibility"] = "trusted_gate"
+        return update
+    finally:
+        administrator.close()

@@ -86,7 +86,7 @@ def _common_kwargs(config: EngagementConfig, *, output_dir: Path) -> dict[str, A
         "experiment_condition": config.experiment_condition,
         "target_method": config.target_method,
         **{k: getattr(config, k) for k in (
-            "scoring_rubric_version", "scoring_profile", "scoring_oracles",
+            "evaluation_contract", "task_spec", "task_catalog", "discovery_settings", "scoring_oracles",
             "scoring_policy_epoch", "token_price_schedule",
             "fixture_restoration_evidence",
             "fixture_id", "protocol_version",

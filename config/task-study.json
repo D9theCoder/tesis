@@ -1,0 +1,63 @@
+{
+  "research_config_version": "study-config",
+  "primary_conditions": [
+    "linear_hybrid",
+    "akg_guided_hybrid"
+  ],
+  "payload_mode": "hybrid",
+  "design": {
+    "comparison": "graph guidance with common approved investigation and material continuation",
+    "pairing": "same frozen task, model, surface, level, target scope, payload mode, repeat, fixture, policy/source epoch and review policy",
+    "repeat_handling": "retain every planned repeat; independent matched trials require declared fixture/session reset controls",
+    "independent_matched_pairs": false,
+    "condition_contrast_family": {
+      "outcomes": [
+        "outcome_success",
+        "qualified_success"
+      ],
+      "family_size": 2,
+      "analysis_method": "paired_exact_binary",
+      "missing_outcome_policy": "Retain every coordinate and unresolved value; report confirmed success coverage over valid tasks and explicit assessable-only denominators",
+      "multiplicity": "Holm across the two declared binary endpoints within each frozen model/task/level contrast"
+    },
+    "multiple_comparisons": "Holm across the two declared binary endpoints within each frozen model/task/level contrast",
+    "pooling": "no pooling across task, budget, fixture, source/policy epoch or review policy",
+    "status": "draft; real task/fixture/epoch and independence controls required before a study"
+  },
+  "frozen_inputs_required": [
+    "task_catalog",
+    "scoring_oracles",
+    "scoring_policy_epoch",
+    "token_price_schedule",
+    "fixture_id",
+    "protocol_version",
+    "candidate_budget"
+  ],
+  "fixture_restoration": null,
+  "blocks": {
+    "selection": {
+      "target_method": null,
+      "unit": "model_generated_method_choice_and_bounded_adaptation"
+    },
+    "forced": {
+      "target_method": "per_method",
+      "unit": "explicit_method_coverage_not_model_selection"
+    }
+  },
+  "repeats": 3,
+  "levels": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "surfaces": [
+    "sqli",
+    "access_control",
+    "brute_force"
+  ],
+  "epoch_id": "operator-task-study-unfrozen",
+  "scoring": {
+    "evaluation_contract": "task-evaluation",
+    "final_source": "task_result"
+  }
+}

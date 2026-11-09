@@ -142,9 +142,9 @@ def keyboard_context(screen: Screen) -> str:
             return "Browse: ↑/↓ fields · ← categories / → content · Enter edit · Ctrl+S save · Esc back"
         if owner == "LaunchDrawer":
             return "Browse: ↑/↓ rows · Enter edit · Ctrl+F7/F8 previous / next · Esc back"
-        if type(focused).__name__ == "GradeRow":
-            return "Grade: Alt+0-4 stage grade · Tab reason / Save · Esc candidate list"
         return "Browse: ↑/↓ rows · Enter edit · Tab actions · Esc back"
+    if type(screen).__name__ == "ReviewDrawer":
+        return "Review: Tab verdict / reason / Save · Esc close"
     if type(screen).__name__ == "LaunchDrawer":
         return "Review: Tab to Start · Ctrl+F7 previous · Esc back" if screen._step == 3 else "Setup: Ctrl+F7/F8 previous / next · Enter edit · Esc back"
     if type(screen).__name__ == "SettingsDrawer":

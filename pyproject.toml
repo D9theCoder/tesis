@@ -43,3 +43,4 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["e2e: explicit opt-in integration/end-to-end flow; never included in unit-only selections"]
