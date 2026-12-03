@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import logging
 import re
+import time
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
@@ -180,7 +181,8 @@ def _candidate_session(target: str, level: str, row: dict, raw_state: dict):
 def _control_record(name: str, principal: str, expected_principal: str, session,
                     initial: str | None, object_id: str, action: str,
                     expected_allowed: bool, observed_allowed: bool, response,
-                    *, security_level: str, request_path: str, outcome: dict) -> dict:
+                    *, security_level: str, request_path: str, outcome: dict,
+                    observed_at: str | None = None) -> dict:
     return {
         "control": name,
         "principal_id": principal,
@@ -200,8 +202,42 @@ def _control_record(name: str, principal: str, expected_principal: str, session,
         "expected_allowed": expected_allowed,
         "observed_allowed": observed_allowed,
         "expected_confirmed": False,
-        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "observed_at": observed_at or datetime.now(timezone.utc).isoformat(),
     }
+
+
+class _MonotonicUTCClock:
+    """Monotonic UTC timestamps anchored to wall-clock/floor time.
+
+    Prevents host/VM NTP backward clock steps from inverting the true causal
+    sequence of live HTTP controls collected within a single verification pass.
+    """
+
+    def __init__(self, floor_iso: str | None = None) -> None:
+        now = datetime.now(timezone.utc)
+        floor = now
+        if isinstance(floor_iso, str) and floor_iso:
+            try:
+                parsed = datetime.fromisoformat(floor_iso.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                if parsed > floor:
+                    floor = parsed
+            except ValueError:
+                pass
+        self._base_wall = floor
+        self._base_mono = time.monotonic()
+        self._last = floor
+
+    def now_iso(self) -> str:
+        elapsed = max(0.0, time.monotonic() - self._base_mono)
+        candidate = max(
+            datetime.now(timezone.utc),
+            self._base_wall + timedelta(seconds=elapsed),
+            self._last + timedelta(microseconds=1),
+        )
+        self._last = candidate
+        return candidate.isoformat()
 
 
 def _collect_candidate(artifact: dict, raw_state: dict, protocol_source: dict, row: dict) -> dict:
@@ -252,6 +288,7 @@ def _collect_candidate(artifact: dict, raw_state: dict, protocol_source: dict, r
         "candidate_replay": {}, "attestations": [], "status": "pending",
         "scope_outcome": "pending",
     }
+    clock = _MonotonicUTCClock(row.get("timestamp"))
     try:
         admin, admin_principal, admin_initial = open_configured_principal_session(target, level)
         sessions.append(admin)
@@ -267,7 +304,7 @@ def _collect_candidate(artifact: dict, raw_state: dict, protocol_source: dict, r
             "endpoint": "/vulnerabilities/authbypass/", "status_code": int(policy_response.status_code),
             "response_sha256": _body_hash(policy_response), "admin_only_marker_observed": policy_ok,
             "final_url": _final_url(policy_response), "security_level": level,
-            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "observed_at": clock.now_iso(),
         }
         allowed_response, admin_allowed = _request(admin, method, descriptor, protocol)
         admin_outcome = _control_outcome(
@@ -275,7 +312,8 @@ def _collect_candidate(artifact: dict, raw_state: dict, protocol_source: dict, r
             target=target, protocol=protocol)
         controls.append(_control_record("admin_allowed", admin_principal, "admin", admin,
             admin_initial, object_id, action, True, admin_allowed, allowed_response,
-            security_level=level, request_path=path, outcome=admin_outcome))
+            security_level=level, request_path=path, outcome=admin_outcome,
+            observed_at=clock.now_iso()))
 
         candidate_session, candidate_principal, candidate_initial = _candidate_session(
             target, level, row, raw_state)
@@ -308,7 +346,7 @@ def _collect_candidate(artifact: dict, raw_state: dict, protocol_source: dict, r
             "response_sha256": _body_hash(candidate_response),
             "expected_allowed": False, "observed_allowed": candidate_allowed,
             "denial_observed": candidate_denied,
-            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "observed_at": clock.now_iso(),
         }
         document["candidate_replay"] = replay
 
@@ -342,7 +380,8 @@ def _collect_candidate(artifact: dict, raw_state: dict, protocol_source: dict, r
             "endpoint_denied", "authentication_redirect"}
         controls.append({**_control_record("anonymous_denied", "anonymous", "anonymous", anonymous,
             anonymous_initial, object_id, action, False, anonymous_allowed, denied_response,
-            security_level=level, request_path=path, outcome=anonymous_outcome),
+            security_level=level, request_path=path, outcome=anonymous_outcome,
+            observed_at=clock.now_iso()),
             "security_level_persisted": security_level_persisted,
             "security_level_binding": (
                 str(security_cookie).strip().lower()
@@ -399,7 +438,7 @@ def _collect_candidate(artifact: dict, raw_state: dict, protocol_source: dict, r
             "control_semantics": PERMISSION_CONTROL_SEMANTICS,
             "method": method, "visit_id": row["visit_id"], "candidate_id": row["candidate_id"],
             "evidence_id": row["evidence_id"], "response_sha256": row["response_sha256"],
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": clock.now_iso(),
             "principal_id": row["principal_id"], "expected_principal_id": row["principal_id"],
             "session_fingerprint": row["session_fingerprint"],
             "initial_session_fingerprint": row["initial_session_fingerprint"],

@@ -1625,6 +1625,11 @@ def evaluate_queue(queue, evaluator, *, invoke=None, candidate_ids=None, expecte
                     attempted_score=exc.attempted_score, floor=exc.floor)
             except Exception as exc:
                 entry.update(status='abstained', error_type=type(exc).__name__)
+                if attempt + 1 < runtime_evaluator['max_attempts']:
+                    msg = f'{type(exc).__name__} {exc}'.lower()
+                    if any(tok in msg for tok in ('429', 'rate', 'timeout', 'timed out', 'connection', '502', '503', '504')):
+                        import time
+                        time.sleep(min(10.0, 2.0 * (attempt + 1)))
             result['telemetry'].append(entry)
             if entry['status'] == 'accepted':
                 break

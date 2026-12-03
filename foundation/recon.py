@@ -548,7 +548,7 @@ def _measure_vertical_role_boundary(
         fixture_id=state.get("fixture_id"), protocol_version=state.get("protocol_version"),
         security_level=str(level), principal_id=nonadmin_principal,
         session_fingerprint=nonadmin_fingerprint, phase=APPLICABILITY_PHASE,
-        session_scope="session",
+        session_scope="run",
         detail=json.dumps({
             "policy_path": str(admin_row["request_path"]),
             "policy_action": str(admin_row["request_action"]),

@@ -1031,6 +1031,11 @@ def chain_availability(artifact):
     if isinstance(assessment, dict):
         if assessment.get('assessed') is True:
             return True, None
+        if assessment.get('reason') == 'no_proved_enabling_outcome':
+            from core.chaining_coordinator import _chain_source_assessed
+            oracles = (artifact.get('config') or {}).get('scoring_oracles') or state.get('scoring_oracles') or []
+            if _chain_source_assessed({**state, 'scoring_oracles': list(oracles)}):
+                return True, None
         return False, assessment.get('reason') or assessment.get('status') or 'chain_assessment_unavailable'
     if 'weak_chain_opportunities' not in state:
         return False, 'chain_opportunity_log_unavailable'

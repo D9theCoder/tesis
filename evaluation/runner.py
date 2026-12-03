@@ -2036,6 +2036,8 @@ def run_single_engagement(
                 with request_scope(phase="verification", role="independent_control"):
                     artifact = collect_dependency_oracles(artifact, final_state)
                 attach_oracle_evidence(artifact)
+            from core.chaining_coordinator import refresh_chain_assessment_with_oracles
+            refresh_chain_assessment_with_oracles(artifact)
             artifact['response_evidence'] = artifact['final_state']['response_evidence']
     except Exception as exc:
         status = "error"

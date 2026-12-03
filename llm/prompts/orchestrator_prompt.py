@@ -59,7 +59,15 @@ def build_orchestrator_prompt(
         "remaining_iterations": remaining,
     }
     return (
-        "Select one next_agent from viable_methods, preferring an unattempted method. "
-        'Return only {"next_agent":"method-id","reason_code":"best_viable"}.\n'
+        "Select one next_agent from viable_methods, preferring an unattempted method "
+        "whose precondition observation in observations is true. Never select a method "
+        "whose corresponding observation is false (e.g. do not pick ac_force_browse when "
+        "force_browse_endpoints_visible is false, ac_idor when object_ids_enumerable is "
+        "false, or ac_vertical_escalation when role_based_access_present is false). "
+        "Include reason_refs listing ONLY observation keys whose value in observations is "
+        'true (never cite false keys), and include plan (e.g. {"kind":"continue_same_surface"} '
+        'or {"kind":"stop_at_budget"}). '
+        'Return only JSON matching {"next_agent":"method-id","reason_code":"best_viable",'
+        '"reason_refs":["obs_key"],"plan":{"kind":"continue_same_surface"}}.\n'
         f"Context: {context_json(stable, changing)}"
     )

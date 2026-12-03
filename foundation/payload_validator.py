@@ -352,6 +352,20 @@ def validate_candidate(
             "reason": "invalid_credential_pair",
             "candidate_id": candidate.get("candidate_id"),
         }
+    if method in {"ac_idor", "ac_vertical_escalation"} and target_param == "userId":
+        stripped_id = payload.strip()
+        if not stripped_id.isdecimal() or int(stripped_id) < 1:
+            return {
+                "valid": False,
+                "reason": "invalid_user_id_target",
+                "candidate_id": candidate.get("candidate_id"),
+            }
+        if method == "ac_vertical_escalation" and stripped_id not in {"1", "2", "3", "4", "5"}:
+            return {
+                "valid": False,
+                "reason": "invalid_user_id_target",
+                "candidate_id": candidate.get("candidate_id"),
+            }
 
     if canonical_seed_payloads is None or canonical_stage_by_id is None:
         canonical_rows = PayloadLibrary().load_seed_candidates(method, security_level)

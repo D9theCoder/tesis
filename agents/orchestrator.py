@@ -523,10 +523,11 @@ def _orchestrator(state: dict[str, Any]) -> dict[str, Any]:
                         validator=lambda value: _validate_decision_payload(
                             value, allowed_agents=set(selection_methods) | {"scorer"}
                         ),
-                        max_tokens=96,
+                        max_tokens=256,
                         evidence_context={'method': state.get('selected_method'), 'visit_id': state.get('selected_visit_id'),
                             'visit_ordinal': 1 + sum(d.get('dimension') == 'Smethod' for d in state.get('scoring_decisions', [])),
                             'input': {'observations': dict(state.get('observations', {})),
+                                'precondition_status': dict(state.get('precondition_status', {})),
                                 'viable_methods': list(selection_methods)}},
                     )
                     return result.text, result.parsed, result.performance
@@ -808,7 +809,12 @@ def orchestrator(state: dict[str, Any]) -> dict[str, Any]:
     if method:
         source = "forced" if state.get("target_method") else (
             "deterministic_fallback" if update.get("fallback_events") or update.get("guardrail_activations") else "model_orchestrator")
-        record = next((r for r in reversed(context.records) if r.get('role') == 'orchestrator' and r.get('method') == method), {}) if context else {}
+        record = next(
+            (r for r in reversed(context.records[first_record:])
+             if r.get('role') == 'orchestrator'),
+            next((r for r in reversed(context.records)
+                  if r.get('role') == 'orchestrator' and r.get('method') == method), {}),
+        ) if context else {}
         output = record.get('output') or {}
         considered = list(update.get("considered_methods") or (
             [state.get("target_method")] if state.get("target_method")

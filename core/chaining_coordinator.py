@@ -90,7 +90,21 @@ def _chain_source_assessed(state: dict) -> bool:
 
     method = state.get("selected_method")
     visit_id = state.get("selected_visit_id")
-    if not method or not visit_id:
+    if not method:
+        return False
+    if not visit_id:
+        for row in reversed(state.get("response_evidence", []) or []):
+            if (isinstance(row, dict) and row.get("agent_id") == method
+                    and row.get("stage") in {"exploit", "bypass"} and row.get("visit_id")):
+                visit_id = row.get("visit_id")
+                break
+    if not visit_id:
+        for candidate in reversed(state.get("payload_candidates", {}).get(method, []) or []):
+            if (isinstance(candidate, dict) and candidate.get("stage") in {"exploit", "bypass"}
+                    and candidate.get("visit_id")):
+                visit_id = candidate.get("visit_id")
+                break
+    if not visit_id:
         return False
     artifact = {
         "config": {"scoring_oracles": state.get("scoring_oracles", [])},
@@ -106,10 +120,47 @@ def _chain_source_assessed(state: dict) -> bool:
             for index, row in candidate_execution_rows(artifact, candidate_id, method)
             if row.get("visit_id") == visit_id
         ]
+        if not refs:
+            continue
         proofs.append(candidate_base(artifact, candidate_id, method, refs))
     return any(proof is not None and proof > 0 for proof in proofs) or (
         bool(proofs) and all(proof == 0 for proof in proofs)
     )
+
+
+def refresh_chain_assessment_with_oracles(artifact: dict) -> dict | None:
+    """Re-assess a ``no_proved_enabling_outcome`` record once post-run oracles attach.
+
+    During LangGraph execution, independent negative permission/session oracles
+    have not yet been collected by ``evaluation.runner``, so an independently
+    denied candidate (e.g. HTTP 403 on DVWA High) cannot yet prove ``proof == 0``.
+    Once post-run oracle attachment proves every executed candidate for the
+    final visit is verified negative (or positive), absence of a chaining
+    opportunity is assessed rather than missing evidence.
+    """
+    state = artifact.get("final_state")
+    if not isinstance(state, dict):
+        return None
+    assessment = state.get("chain_assessment")
+    if not isinstance(assessment, dict) or assessment.get("assessed") is True:
+        return None
+    if assessment.get("reason") != "no_proved_enabling_outcome":
+        return None
+    oracles = (artifact.get("config") or {}).get("scoring_oracles") or state.get("scoring_oracles") or []
+    enriched = {**state, "scoring_oracles": list(oracles)}
+    if not _chain_source_assessed(enriched):
+        return None
+    evaluated = int(assessment.get("routes_evaluated") or 0)
+    refreshed = build_chain_assessment(
+        enriched,
+        status="assessed",
+        reason="source_and_chain_edges_assessed",
+        evaluated_edges=evaluated,
+    )
+    refreshed["routes_evaluated"] = max(evaluated, len(refreshed.get("edges") or []))
+    state["chain_assessment"] = refreshed
+    artifact["chain_assessment"] = refreshed
+    return refreshed
 
 
 def build_chain_assessment(

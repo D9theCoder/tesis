@@ -84,7 +84,9 @@ def build_payload_generation_prompt(
     return (
         "Choose an exploit or bypass seed from the context and generate exactly one constrained "
         "Stage 2 variant. Preserve the method, target parameter, and expected success "
-        "signal; do not return a probe, baseline, false-only condition, or no-delay "
+        "signal; emit only the bare parameter value for target_param (never prefix with "
+        "param= or extra &param= pairs; for userId emit a bare integer ID in 1..5); "
+        "do not return a probe, baseline, false-only condition, or no-delay "
         "candidate. Return only "
         '{"variants":[{"source_seed_id":"seed-id","mutation_type":"allowed-type",'
         '"payload_or_logic":"value"}]}.\n'
