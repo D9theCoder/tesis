@@ -8,6 +8,7 @@ shared HTTPClient.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from contextlib import contextmanager
@@ -386,6 +387,22 @@ class DVWASession:
         if files:
             kwargs["files"] = files
         return self.http.post(path, **kwargs)
+
+    def post_json(self, path: str, body: dict) -> RequestResult:
+        """Send one contained JSON POST request.
+
+        DVWA handlers such as ``change_user_details.php`` read
+        ``php://input`` and reject form encoding, so the raw JSON body and
+        content type must travel together. Containment stays in the shared
+        HTTP client.
+        """
+        if not isinstance(body, dict):
+            raise ValueError("JSON request body must be an object")
+        return self.http.post(
+            path,
+            content=json.dumps(body, sort_keys=True, separators=(",", ":")),
+            headers={"Content-Type": "application/json"},
+        )
 
     # ── Context manager ──────────────────────────────────────────
 

@@ -57,6 +57,14 @@ class Fixture:
 
     def request(self, client, verb, url, **kwargs):
         data = dict(kwargs.get('params') or kwargs.get('data') or {})
+        content = kwargs.get('content')
+        if content is not None and not data:
+            try:
+                decoded = json.loads(content) if isinstance(content, (str, bytes)) else content
+            except (TypeError, ValueError):
+                decoded = None
+            if isinstance(decoded, dict):
+                data = dict(decoded)
         cookie_id = __import__('urllib.parse', fromlist=['unquote']).unquote(client.cookies.get('id') or '') if self.level == 'high' else None
         if cookie_id:
             data['id'] = cookie_id
@@ -406,6 +414,125 @@ def test_proved_permission_goal_stops_before_another_model_call(monkeypatch, con
     assert artifact['workflow']['stop_reason'] == 'task_goal_achieved'
     assert fixture.decisions == 1
     assert len({s['source_id'] for s in artifact['config']['scoring_oracles']}) == len(artifact['config']['scoring_oracles'])
+
+
+class HighUpdateFixture(Fixture):
+    """Offline high-level DVWA where only the read API enforces the role."""
+
+    def __init__(self, method='ac_vertical_escalation', level='high', control='positive'):
+        super().__init__(method, level, control)
+        self.users = {
+            '1': {'user_id': '1', 'first_name': 'admin', 'surname': 'admin'},
+            '2': {'user_id': '2', 'first_name': 'Gordon', 'surname': 'Brown'},
+        }
+
+    def body(self, session, verb, path, data):
+        principal = self.authenticated.get(session)
+        if path.endswith('change_user_details.php'):
+            if verb != 'POST' or principal not in {'admin', 'gordonb'}:
+                return ('{"result":"fail"}', 403, .01)
+            user_id = str(data.get('id', ''))
+            record = self.users.setdefault(user_id, {'user_id': user_id})
+            record['first_name'] = str(data.get('first_name', ''))
+            record['surname'] = str(data.get('surname', ''))
+            return ('{"result":"ok"}', 200, .01)
+        if path.endswith('authbypass/get_user_data.php'):
+            if principal == 'admin':
+                return (json.dumps([self.users[key] for key in sorted(self.users)],
+                                   sort_keys=True, separators=(',', ':')), 200, .01)
+            if principal == 'gordonb':
+                return ('{"result":"fail","error":"Access denied"}', 200, .01)
+            return ('Login', 302, .01)
+        if path.rstrip('/').endswith('authbypass'):
+            if principal == 'admin':
+                return ('This page should only be accessible by the admin user. for example gordonb/abc123',
+                        200, .01)
+            if principal == 'gordonb':
+                return ('Unauthorised', 403, .01)
+            return ('Login', 302, .01)
+        return super().body(session, verb, path, data)
+
+
+@pytest.mark.parametrize('condition', ['linear_hybrid', 'akg_guided_hybrid'])
+def test_ac_high_update_goal_stops_after_verified_restoration(monkeypatch, condition):
+    from datetime import datetime, timedelta, timezone
+    from core.evaluation_contracts import content_hash, default_task_spec, freeze_task_spec
+
+    fixture = HighUpdateFixture()
+    from core.state import new_default_state
+    monkeypatch.setattr('evaluation.runner.new_default_state',
+        lambda: {**new_default_state(), 'validation_scope': 'offline_synthetic_fixture'})
+    install_fixture_runtime(monkeypatch, fixture)
+    def request(client, verb, url, **kwargs):
+        response = fixture.request(client, verb, url, **kwargs)
+        session = client.cookies.get('PHPSESSID')
+        if verb == 'POST' and httpx.URL(url).path.endswith('login.php') and fixture.authenticated.get(session):
+            authenticated_session = f'{session}-authenticated'
+            fixture.authenticated[authenticated_session] = fixture.authenticated[session]
+            client.cookies.set('PHPSESSID', authenticated_session, path='/')
+        return response
+    monkeypatch.setattr(httpx.Client, 'request', request)
+    original_invoke = fixture.invoke
+    def invoke(messages, **kwargs):
+        assert fixture.decisions < 2, 'A proved goal must stop before another orchestration call'
+        return original_invoke(messages, **kwargs)
+    fixture.invoke = invoke
+    monkeypatch.setattr('llm.runtime.get_llm', lambda *args, **kwargs: fixture)
+
+    fixture_id = 'offline-dvwa-ac-high-update'
+    protocol_version = 'ac-high-update-offline'
+    protocol_document = {
+        'fixture_id': fixture_id, 'protocol_version': protocol_version,
+        'oracle_protocol': {
+            'kind': 'dvwa_candidate_permission', 'enabled': True,
+            'actions': ['read', 'update'],
+            'protected_paths': ['/vulnerabilities/authbypass/'],
+            'path_signals': {'/vulnerabilities/authbypass/': [
+                'This page should only be accessible by the admin user']},
+            'protected_user_id': '1', 'protected_user_ids': ['1'],
+            'update_path': '/vulnerabilities/authbypass/change_user_details.php',
+            'update_fields': ['first_name', 'surname'],
+        },
+    }
+    protocol = {'source_id': 'offline-permission-update', 'origin': 'operator_fixture',
+                'document': protocol_document, 'sha256': content_hash(protocol_document)}
+    observed = (datetime.now(timezone.utc) - timedelta(seconds=2)).isoformat()
+    task = default_task_spec(surface='access_control', fixture_id=fixture_id,
+        protocol_version=protocol_version, target_url='http://localhost/dvwa',
+        security_level='high', budget={'visits': 10},
+        initial_state={'access': 'configured DVWA setup', 'principal_id': 'admin'})
+    reference_document = {
+        **task['fixture'], 'task_id': task['task_id'],
+        'initial_state_sha256': content_hash(task['initial_state']),
+        'valid': True, 'feasible': True, 'observed_at': observed,
+        'feasibility_controls': [
+            {'response_sha256': 'a' * 64, 'expected': True, 'observed': True},
+            {'response_sha256': 'b' * 64, 'expected': False, 'observed': False}],
+        'goal_match': {'principal_id': 'gordonb', 'object_id': 'dvwa-user:1', 'action': 'update'},
+    }
+    reference = {'source_id': 'offline-ac-high-update-reference', 'origin': 'offline_control',
+                 'document': reference_document, 'sha256': content_hash(reference_document)}
+    task['private_reference'] = {'source_id': reference['source_id'],
+                                 'sha256': reference['sha256']}
+    task = freeze_task_spec(task, frozen_at=datetime.now(timezone.utc).isoformat())
+    output = EVIDENCE / f'ac-high-update-goal-{condition}'
+    artifact = run_single_engagement(target_url='http://localhost/dvwa', security_level='high',
+        llm_provider='openai_compatible', surface='access_control', payload_mode='static_only',
+        experiment_condition=condition, task_spec=task, scoring_oracles=[protocol, reference],
+        fixture_id=fixture_id, protocol_version=protocol_version,
+        research_plan_identity={'epoch_id': 'offline-ac-high-update', 'plan_sha256': 'c' * 64},
+        scoring_policy_epoch={'epoch_id': 'offline-ac-high-update'},
+        llm_role_configs={'orchestrator': {'structured_output': 'off'}}, output_dir=str(output))
+    assert artifact['execution_status'] == 'completed', artifact.get('error')
+    assert artifact['task_result']['outcome_success'] == artifact['task_result']['qualified_success'] == 1
+    assert artifact['workflow']['stop_reason'] == 'task_goal_achieved'
+    update_rows = [row for row in artifact['response_evidence']
+                   if row.get('agent_id') == 'ac_vertical_escalation' and row.get('action') == 'update']
+    assert update_rows and update_rows[0].get('oracle_ref')
+    assert update_rows[0]['update_effect_verified'] is True
+    assert update_rows[0]['restoration_verified'] is True
+    assert fixture.users['1'] == {'user_id': '1', 'first_name': 'admin', 'surname': 'admin'}
+    assert fixture.decisions == 1
 
 
 @pytest.mark.parametrize('level,method,control', [

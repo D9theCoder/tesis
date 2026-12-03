@@ -1187,7 +1187,9 @@ def materialize_request_evidence(
                     "response_sha256", "response_excerpt", "response_truncated", "oracle_ref",
                     "baseline_response_sha256", "baseline_control_id", "baseline_elapsed_ms", "delay_ms",
                     "principal_id", "object_id", "action", "session_fingerprint", "initial_session_fingerprint",
-                    "pre_control_session_fingerprint"):
+                    "pre_control_session_fingerprint", "update_effect_verified", "restoration_verified",
+                    "pre_update_response_sha256", "post_update_response_sha256", "restored_response_sha256",
+                    "post_update_read_sha256", "update_error"):
             if key in payload_copy:
                 evidence[key] = payload_copy[key]
         if payload_copy.get("candidate_id"):
@@ -1252,7 +1254,15 @@ def make_update(
         and event["payload"].get("principal_id") not in {None, "", "admin"}
         and event["payload"].get("session_fingerprint")
         and event["payload"].get("initial_session_fingerprint")
-        and event["payload"].get("object_id") and event["payload"].get("action") == "read"
+        and event["payload"].get("object_id")
+        and (
+            event["payload"].get("action") == "read"
+            or (
+                event["payload"].get("action") == "update"
+                and event["payload"].get("update_effect_verified") is True
+                and event["payload"].get("restoration_verified") is True
+            )
+        )
         for event in (telemetry_events or [])
     )
     authorization_unverified = module_name.startswith("ac_") and bool(confirmed_vulns) and not permission_candidate

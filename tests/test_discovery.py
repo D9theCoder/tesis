@@ -68,6 +68,45 @@ def measured_state(monkeypatch, method='sqli_union', *, truth=True):
     return state, store
 
 
+@pytest.mark.parametrize('method', [None, 'sqli_union', 'access_control_page'])
+def test_page_inspection_does_not_require_a_method(method):
+    state = state_for()
+    payload = {'action': 'inspect', 'tool': 'page',
+               'endpoint': 'http://localhost/dvwa/vulnerabilities/sqli/',
+               'reason_code': 'inspect_page'}
+    if method == 'access_control_page':
+        payload['endpoint'] = 'http://localhost/dvwa/vulnerabilities/authbypass/'
+        state['current_surface'] = 'access_control'
+        state['target_method'] = None
+    elif method is not None:
+        payload['method'] = method
+    validated = tools.validate_discovery_action(state, payload)
+    assert validated['endpoint'] == payload['endpoint']
+    if method in (None, 'access_control_page'):
+        assert 'method' not in validated
+
+
+def test_method_less_page_inspection_dispatches_with_a_resolved_context(monkeypatch):
+    state = state_for()
+    request = {'action': 'inspect', 'tool': 'page',
+               'endpoint': tools._page_url(state, 'sqli_union'),
+               'reason_code': 'inspect_page'}
+    state = pending(state, request)
+    session = MagicMock()
+    context = {'context_id': 'context:resolved', 'catalog_sha256': 'd' * 64}
+    monkeypatch.setattr(tools, '_open_context', lambda *_args, **_kwargs: (session, context, {}))
+    monkeypatch.setattr(tools, '_inspect_page', lambda *_args, **_kwargs: {
+        'discovery_tool_reason': 'page_inspected', 'discovery_evidence_refs': ['response:1'],
+        'discovery_public_facts': [], 'response_evidence': [], 'endpoints': [],
+        'observation_facts': []})
+    monkeypatch.setattr(tools, 'close_method_session', lambda *_args, **_kwargs: None)
+    update = tools.discovery_node(state)
+    result = update['discovery_results'][0]
+    assert result['method'] == 'sqli_union'
+    assert result['status'] == 'inspected'
+    assert result['context_id'] == 'context:resolved'
+
+
 @pytest.mark.parametrize('change', [dict(method='xss'), dict(probe_group='arbitrary-probe'),
                                    dict(prerequisite='unknown-key'), dict(context_id='wrong'),
                                    dict(endpoint='https://example.invalid'), dict(refresh='true'),

@@ -1,10 +1,10 @@
 """Collect fixture-restoration evidence for one study epoch.
 
 Runs the existing read-only module census twice, compares the observed response
-digests per level, and writes one ``fixture-restoration.v1`` operator
-attestation per level.  The attestation is bound to the current source/config
-epoch and the declared study epoch; it asserts only what the two censuses show:
-the fixture was observed before and after the probe and no response changed.
+digests per level, and writes one ``fixture-restoration`` operator attestation
+per level. The attestation binds the source/config and study epoch and describes
+equivalence of the observed pages only. It does not establish a database reset
+or independence of future experiment pairs.
 """
 
 from __future__ import annotations
@@ -25,9 +25,11 @@ from tesis.config_loader import load_runtime_inputs
 CENSUS_MODULE = "evaluation.fixture_census"
 LEVELS = ("low", "medium", "high")
 AUTHORIZED_PROTOCOL = (
-    "docs/active/HANDOFF_AUTORESEARCH_LOOP_2026-10-30.md sections 2C/6: read-only "
-    "fixture inventory and bounded detection controls only"
+    "Owner-authorized read-only DVWA fixture census: fresh authenticated "
+    "sessions and declared module pages only; no database writes or target reset. "
+    "Observed page equivalence does not establish independent study trials."
 )
+OPERATOR = "TESIS fixture census collector"
 
 
 def _canonical(value: Any) -> str:
@@ -229,7 +231,13 @@ def build_attestations(
     repo_root: Path,
     output_dir: Path,
     config_path: Path,
+    operator: str = OPERATOR,
+    authorized_protocol: str = AUTHORIZED_PROTOCOL,
 ) -> dict[str, Any]:
+    if not isinstance(operator, str) or not operator.strip():
+        raise ValueError("Fixture census operator must identify the actual collector")
+    if not isinstance(authorized_protocol, str) or not authorized_protocol.strip():
+        raise ValueError("Fixture census requires the current authorized read-only protocol")
     output_dir.mkdir(parents=True, exist_ok=True)
     # The fixture identity belongs to the resolved configuration, which is the
     # single owner of the fixture this census actually observed. A hard-coded
@@ -317,7 +325,7 @@ def build_attestations(
             "epoch_id": epoch_id,
             "source_hashes_sha256": identity["source_hashes_sha256"],
             "restoration": "isolated_equivalent",
-            "authorized_protocol": AUTHORIZED_PROTOCOL,
+            "authorized_protocol": authorized_protocol,
             "evidence_refs": [
                 str(first_path.relative_to(repo_root)),
                 str(second_path.relative_to(repo_root)),
@@ -325,7 +333,7 @@ def build_attestations(
             ],
             "evidence_sha256": "",
             "observed_at": observed_at,
-            "operator": "kevin (repository owner)",
+            "operator": operator,
         }
         document["evidence_sha256"] = _digest(
             {key: value for key, value in document.items() if key != "evidence_sha256"}
@@ -340,7 +348,11 @@ def build_attestations(
         "levels": list(LEVELS),
         "by_level": documents,
         "no_mutation_check": str(no_mutation_path.relative_to(repo_root)),
-        "note": "Read-only census evidence assembled by the assistant under the owner's approval.",
+        "note": (
+            "Read-only census evidence assembled by the named collector under "
+            "the declared authorization. Equivalence covers the observed pages; "
+            "database restoration and independent matched trials remain unproved."
+        ),
     }
     envelope_path = output_dir / "fixture-restoration-evidence.json"
     envelope_path.write_text(json.dumps(envelope, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -362,12 +374,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", default=".")
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--operator", default=OPERATOR)
+    parser.add_argument("--authorized-protocol", default=AUTHORIZED_PROTOCOL)
     args = parser.parse_args(argv)
     result = build_attestations(
         epoch_id=args.epoch_id,
         repo_root=Path(args.repo_root),
         output_dir=Path(args.output_dir),
         config_path=Path(args.config),
+        operator=args.operator,
+        authorized_protocol=args.authorized_protocol,
     )
     print(json.dumps(result, indent=2))
     return 0

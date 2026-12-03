@@ -8,6 +8,7 @@ import pytest
 
 from agents.orchestrator import orchestrator
 from tests.test_discovery import state_for, action, measured_state
+from foundation import discovery as tools
 
 
 def model(monkeypatch, decision):
@@ -50,6 +51,66 @@ def test_forced_method_identity_survives_model_requested_measurement_and_selecti
     assert result['selection_history'][0]['decision_origin'] == 'forced'
     assert result['iteration_count'] == 1
     assert 'task_result' not in result
+
+
+def test_missing_measure_context_id_is_filled_from_the_supplied_method_row(monkeypatch):
+    state = state_for()
+    decision = action(state)
+    decision.pop('context_id')
+    model(monkeypatch, decision)
+    result = orchestrator(state)
+    assert result['next_agent'] == 'discovery'
+    assert result['discovery_request']['method'] == 'sqli_union'
+    assert result['discovery_request']['context_id'] == tools.discovery_context_id(state, 'sqli_union')
+
+
+def test_structurally_invalid_action_is_retried_once(monkeypatch):
+    state = state_for()
+    decisions = [{}, action(state)]
+    calls = []
+    def invoke(_messages):
+        calls.append(1)
+        return SimpleNamespace(content=json.dumps(decisions[len(calls) - 1]))
+    monkeypatch.setattr('agents.orchestrator.current_call_context', lambda: None)
+    monkeypatch.setattr('agents.orchestrator.get_llm',
+                        lambda *_args, **_kwargs: SimpleNamespace(invoke=invoke))
+    result = orchestrator(state)
+    assert len(calls) == 2
+    assert result['next_agent'] == 'discovery'
+    assert result['discovery_request']['method'] == 'sqli_union'
+
+
+def test_structural_type_error_is_retried_once(monkeypatch):
+    state = state_for()
+    bad = {**action(state), 'reason_code': ['not-a-string']}
+    good = action(state)
+    decisions = [bad, good]
+    calls = []
+    def invoke(_messages):
+        calls.append(1)
+        return SimpleNamespace(content=json.dumps(decisions[len(calls) - 1]))
+    monkeypatch.setattr('agents.orchestrator.current_call_context', lambda: None)
+    monkeypatch.setattr('agents.orchestrator.get_llm',
+                        lambda *_args, **_kwargs: SimpleNamespace(invoke=invoke))
+    result = orchestrator(state)
+    assert len(calls) == 2
+    assert result['next_agent'] == 'discovery'
+
+
+def test_semantic_action_rejection_is_not_retried(monkeypatch):
+    state = state_for()
+    decision = action(state)
+    decision['method'] = 'xss'
+    calls = []
+    def invoke(_messages):
+        calls.append(1)
+        return SimpleNamespace(content=json.dumps(decision))
+    monkeypatch.setattr('agents.orchestrator.current_call_context', lambda: None)
+    monkeypatch.setattr('agents.orchestrator.get_llm',
+                        lambda *_args, **_kwargs: SimpleNamespace(invoke=invoke))
+    result = orchestrator(state)
+    assert len(calls) == 1
+    assert result['workflow_stop_reason'] == 'invalid_discovery_action'
 
 
 def test_model_cannot_select_unmeasured_method(monkeypatch):

@@ -214,6 +214,232 @@ def chain_artifact():
     return artifact, source_candidate, dest_candidate, source, dest, route
 
 
+UPDATE_PATH = "/vulnerabilities/authbypass/change_user_details.php"
+READ_PATH = "/vulnerabilities/authbypass/get_user_data.php"
+POLICY_TEXT = "This page should only be accessible by the admin user. for example gordonb/fixture-secret"
+
+
+class UpdateSession:
+    """In-memory high-level DVWA with the unprotected user-details handler."""
+
+    instances = []
+    users = {}
+
+    def __init__(self, target_url):
+        assert target_url == TARGET
+        self.http = self
+        self.cookies = {}
+        self.principal = None
+        self.username = None
+        self.calls = []
+        self.instances.append(self)
+
+    def login(self, username="admin", password="password"):
+        self.calls.append(("login", username))
+        if (username, password) not in {("admin", "password"), ("gordonb", "fixture-secret")}:
+            return False
+        self.username = username
+        self.principal = username
+        self.cookies["PHPSESSID"] = f"session-{username}-{len(self.instances)}"
+        return True
+
+    def set_security_level(self, level):
+        self.calls.append(("security", level))
+
+    def close(self):
+        pass
+
+    def _response(self, text, status, path):
+        return SimpleNamespace(text=text, status_code=status,
+                               url=f"{TARGET}/{str(path).lstrip('/')}")
+
+    def get(self, path, params=None):
+        path = str(path)
+        self.calls.append(("GET", path, deepcopy(params or {})))
+        if path.endswith("login.php"):
+            self.cookies.setdefault("PHPSESSID", f"anonymous-{len(self.instances)}")
+            return self._response("Login", 200, path)
+        if path.endswith("index.php"):
+            return self._response(f"Username: {self.principal}", 200, path)
+        if path.rstrip("/").endswith("authbypass") and not path.endswith("get_user_data.php"):
+            if self.principal == "admin":
+                return self._response(POLICY_TEXT, 200, path)
+            if self.principal:
+                return self._response("Unauthorised", 403, path)
+            return self._response("Login", 302, "login.php")
+        if path.endswith("get_user_data.php"):
+            if self.principal == "admin":
+                body = json.dumps([self.users[key] for key in sorted(self.users)],
+                                  sort_keys=True, separators=(",", ":"))
+                return self._response(body, 200, path)
+            if self.principal:
+                return self._response('{"result":"fail","error":"Access denied"}', 200, path)
+            return self._response("Login", 302, "login.php")
+        return self._response("Not found", 404, path)
+
+    def post_json(self, path, body):
+        path = str(path)
+        self.calls.append(("POST", path, deepcopy(body)))
+        if not path.endswith("change_user_details.php"):
+            return self._response("Not found", 404, path)
+        if self.principal not in {"admin", "gordonb"}:
+            return self._response('{"result":"fail"}', 403, path)
+        record = self.users.setdefault(str(body["id"]), {"user_id": str(body["id"])})
+        record["first_name"] = body["first_name"]
+        record["surname"] = body["surname"]
+        return self._response('{"result":"ok"}', 200, path)
+
+
+class FailedUpdateSession(UpdateSession):
+    def post_json(self, path, body):
+        if self.principal == "gordonb":
+            self.calls.append(("POST", str(path), deepcopy(body)))
+            return self._response('{"result":"fail"}', 200, path)
+        return super().post_json(path, body)
+
+
+def update_protocol():
+    document = {
+        "fixture_id": FIXTURE,
+        "protocol_version": PROTOCOL,
+        "oracle_protocol": {
+            "kind": "dvwa_candidate_permission",
+            "enabled": True,
+            "actions": ["read", "update"],
+            "policy": "The fixture page states that only admin may access it.",
+            "protected_paths": ["/vulnerabilities/authbypass/"],
+            "path_signals": {"/vulnerabilities/authbypass/": [
+                "This page should only be accessible by the admin user"]},
+            "protected_user_id": "1",
+            "protected_user_ids": ["1"],
+            "update_path": UPDATE_PATH,
+            "update_fields": ["first_name", "surname"],
+        },
+    }
+    return {"source_id": "fixture-permission-update", "origin": "operator_fixture",
+            "document": document, "sha256": evidence_hash(document)}
+
+
+def update_artifact():
+    candidate = {
+        "candidate_id": "ac_vertical_escalation_high_exploit_0",
+        "source_seed_id": "ac_vertical_escalation_high_exploit_0",
+        "source": "static_seed", "method": "ac_vertical_escalation", "stage": "exploit",
+        "payload_or_logic": "1", "target_param": "userId",
+        "expected_signal": "privileged_action_accessible",
+    }
+    row = {
+        "agent_id": "ac_vertical_escalation", "method": "ac_vertical_escalation",
+        "stage": "exploit", "endpoint": f"{TARGET}{UPDATE_PATH}", "payload": "1",
+        "status_code": 200, "response_sha256": sha256(b'{"result":"ok"}').hexdigest(),
+        "timestamp": "2026-11-09T10:00:00+00:00", "principal_id": "gordonb",
+        "session_fingerprint": "b" * 64, "initial_session_fingerprint": "c" * 64,
+        "object_id": "dvwa-user:1", "action": "update", "signal_detected": True,
+        "verification_reason": "verified_permission_candidate",
+        "update_effect_verified": True, "restoration_verified": True,
+        "evidence_id": "response:0", "visit_id": "ac_vertical_escalation:visit:0",
+        "candidate_id": candidate["candidate_id"],
+    }
+    artifact = {
+        "run_id": "run:update", "execution_id": "execution:update",
+        "config": {"target_url": TARGET, "fixture_id": FIXTURE, "protocol_version": PROTOCOL,
+                   "security_level": "high", "scoring_oracles": [update_protocol()]},
+        "final_state": {
+            "response_evidence": [row],
+            "payload_candidates": {"ac_vertical_escalation": [candidate]},
+            "payload_validation_results": {"ac_vertical_escalation": [
+                {"candidate_id": candidate["candidate_id"], "valid": True}]},
+            "payload_provenance": {candidate["candidate_id"]: {
+                "method": "ac_vertical_escalation", "source": "static_seed"}},
+        },
+    }
+    return artifact, row
+
+
+def _collect_update(monkeypatch, session_type=UpdateSession):
+    from evaluation import permission_oracle
+    UpdateSession.instances = []
+    UpdateSession.users = {"1": {"user_id": "1", "first_name": "admin", "surname": "admin"}}
+    monkeypatch.setattr(permission_oracle, "DVWASession", session_type)
+    monkeypatch.setattr("foundation.session_manager.DVWASession", session_type)
+    artifact, row = update_artifact()
+    raw = {
+        "target_url": TARGET, "security_level": "high", "selected_visit_id": row["visit_id"],
+        "selected_method": "ac_vertical_escalation", "run_id": artifact["run_id"],
+        "execution_id": artifact["execution_id"],
+        "payload_candidates": artifact["final_state"]["payload_candidates"],
+        "payload_validation_results": artifact["final_state"]["payload_validation_results"],
+        "response_evidence": artifact["final_state"]["response_evidence"],
+    }
+    result = permission_oracle.collect_permission_oracles(artifact, raw)
+    enriched = result["final_state"]["response_evidence"][0]
+    return result, enriched
+
+
+def test_ac_high_update_oracle_replays_effect_and_restores(monkeypatch):
+    from evaluation.scoring_evidence import oracle_confirmed
+    result, enriched = _collect_update(monkeypatch)
+    assert oracle_confirmed(result, enriched)
+    bundle = result["config"]["scoring_oracles"][int(enriched["oracle_ref"].split("/")[3])]
+    document = bundle["document"]
+    assert document["status"] == "confirmed"
+    assert document["candidate_replay"]["action"] == "update"
+    assert document["candidate_replay"]["request_method"] == "POST"
+    assert document["candidate_replay"]["control_outcome"] == "allowed"
+    assert document["restoration"]["status"] == "established"
+    assert document["restoration"]["restored_equals_original"] is True
+    assert UpdateSession.users["1"] == {"user_id": "1", "first_name": "admin", "surname": "admin"}
+    controls = {control["control"]: control for control in document["controls"]}
+    assert controls["candidate_allowed"]["expected_allowed"] is False
+    assert controls["candidate_allowed"]["observed_allowed"] is True
+    assert controls["nonadmin_page_denied"]["control_outcome"] == "denied"
+    assert controls["nonadmin_read_denied"]["control_outcome"] == "denied"
+    assert "fixture-secret" not in repr(bundle)
+
+
+def test_ac_high_update_oracle_does_not_confirm_a_rejected_write(monkeypatch):
+    from evaluation.scoring_evidence import oracle_confirmed
+    result, enriched = _collect_update(monkeypatch, FailedUpdateSession)
+    assert not oracle_confirmed(result, enriched)
+    bundle = next(source for source in result["config"]["scoring_oracles"]
+                  if source["document"].get("candidate_replay"))
+    assert bundle["document"]["status"] == "pending"
+    assert bundle["document"]["reason"] == "candidate_update_not_observed"
+    assert bundle["document"]["restoration"]["restored_equals_original"] is True
+    assert UpdateSession.users["1"] == {"user_id": "1", "first_name": "admin", "surname": "admin"}
+
+
+def test_permission_read_scope_can_exceed_update_scope():
+    from evaluation.permission_oracle import _request_descriptor
+
+    protocol = {
+        "protected_user_ids": ["1"],
+        "read_protected_user_ids": ["1", "2"],
+        "actions": ["read", "update"],
+    }
+    read_row = {
+        "agent_id": "ac_vertical_escalation",
+        "endpoint": f"{TARGET}/vulnerabilities/authbypass/get_user_data.php",
+        "payload": "userId=2",
+        "object_id": "dvwa-user:2",
+        "action": "read",
+    }
+    update_row = {
+        "agent_id": "ac_vertical_escalation",
+        "endpoint": f"{TARGET}/vulnerabilities/authbypass/change_user_details.php",
+        "payload": "2&role=admin",
+        "object_id": "dvwa-user:2",
+        "action": "update",
+    }
+    assert _request_descriptor(TARGET, read_row, protocol) == (
+        "/vulnerabilities/authbypass/get_user_data.php",
+        {"userId": "2"},
+        "dvwa-user:2",
+        "read",
+    )
+    assert _request_descriptor(TARGET, update_row, protocol) is None
+
+
 def test_candidate_permission_oracle_binds_same_resource_and_identity(monkeypatch):
     from evaluation import permission_oracle
     from evaluation.scoring_evidence import oracle_confirmed

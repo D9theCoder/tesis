@@ -332,7 +332,7 @@ def validate_discovery_action(state: Mapping[str, Any], payload: Any) -> dict:
         raise ValueError("reason_refs must be bounded strings")
     if "refresh" in payload and type(payload["refresh"]) is not bool:
         raise ValueError("refresh must be boolean")
-    if "method" in allowed:
+    if action in {"measure", "select"}:
         method = payload.get("method")
         if not isinstance(method, str) or method not in permitted_methods(state):
             raise ValueError("method is outside the declared task scope")
@@ -343,8 +343,23 @@ def validate_discovery_action(state: Mapping[str, Any], payload: Any) -> dict:
         if action == "measure" and (payload.get("prerequisite") not in precondition_keys_for_method(method)
                                     or payload.get("probe_group") != f"catalog:{method}"):
             raise ValueError("prerequisite or probe group does not match method")
-        if action == "inspect" and payload.get("endpoint") not in _allowed_inspection_urls(state, method):
-            raise ValueError("inspection endpoint is outside the approved catalog")
+    elif action == "inspect" and tool == "page":
+        method = payload.get("method")
+        if method is not None:
+            if not isinstance(method, str) or method not in permitted_methods(state):
+                raise ValueError("method is outside the declared task scope")
+            if payload.get("context_id") not in (None, discovery_context_id(state, method)):
+                raise ValueError("discovery context identity mismatch")
+            if payload.get("endpoint") not in _allowed_inspection_urls(state, method):
+                raise ValueError("inspection endpoint is outside the approved catalog")
+        else:
+            # A page inspection is a surface read, not a method decision; the
+            # endpoint may belong to any permitted method's approved page.
+            approved = set()
+            for candidate_method in permitted_methods(state):
+                approved.update(_allowed_inspection_urls(state, candidate_method))
+            if payload.get("endpoint") not in approved:
+                raise ValueError("inspection endpoint is outside the approved catalog")
     if tool == "evidence" and not public_evidence(state, payload.get("evidence_ref")):
         raise ValueError("evidence reference is missing, private or not agent-visible")
     if "continuation" in payload:
@@ -559,12 +574,22 @@ def discovery_node(state: Mapping[str, Any]) -> dict:
     update: dict[str, Any] = {"discovery_request": None, "next_agent": "orchestrator"}
     session = None
     quota = {"used": 0, "exhausted": False}
+    resolved_method = action.get("method")
     try:
         state, source_update = continuation_action_state(state, action)
         update.update(source_update)
         validated = validate_discovery_action(state, {k: action[k] for k in discovery_action_schema(state)["properties"] if k in action})
         if validated["action"] not in {"inspect", "measure"}:
             raise ValueError("only observation tools may execute in discovery_node")
+        resolved_method = validated.get("method") or action.get("method")
+        if validated["action"] == "inspect" and validated.get("tool") == "page" and not resolved_method:
+            endpoint = str(validated.get("endpoint") or "")
+            matches = [candidate for candidate in permitted_methods(state)
+                       if endpoint in _allowed_inspection_urls(state, candidate)]
+            if not matches:
+                raise ValueError("inspection method unavailable")
+            resolved_method = matches[0]
+            result["method"] = resolved_method
         if quarantine_gate(state)["blocked"]:
             raise DiscoveryContextUnavailable("control_quarantine")
         settings = discovery_settings(state)
@@ -572,12 +597,12 @@ def discovery_node(state: Mapping[str, Any]) -> dict:
         if len(state.get("discovery_actions", [])) > settings["max_actions"] or remaining <= 0:
             raise TargetRequestBudgetExceeded("discovery_budget_exhausted")
         previous = next((r for r in reversed(state.get("discovery_results", []))
-                         if r.get("action") == action["action"] and r.get("method") == action.get("method") and
+                         if r.get("action") == action["action"] and r.get("method") == resolved_method and
                          r.get("context_id") == action.get("context_id") and
                          r.get("tool") == action.get("tool") and
                          r.get("prerequisite") == action.get("prerequisite") and
                          r.get("endpoint") == action.get("endpoint") and r.get("evidence_ref") == action.get("evidence_ref") and r.get("status") in {"measured", "inspected", "reused"}), None)
-        if previous and not action.get("refresh") and (not action.get("method") or not context_refresh_required(state, action["method"])):
+        if previous and not action.get("refresh") and (not resolved_method or not context_refresh_required(state, resolved_method)):
             if previous["status"] == "reused":
                 raise DiscoveryContextUnavailable("unchanged_action_repetition")
             result.update(status="reused", reason="same_action_context", context_id=previous.get("context_id"),
@@ -590,10 +615,10 @@ def discovery_node(state: Mapping[str, Any]) -> dict:
         else:
             deadline = discovery_deadline(state)
             with target_request_budget(remaining, deadline=deadline) as quota:
-                current = (state.get("discovery_contexts") or {}).get(str(action["method"]))
+                current = (state.get("discovery_contexts") or {}).get(str(resolved_method))
                 if current and action.get("refresh"):
-                    update["discovery_refreshes"] = {action["method"]: int((state.get("discovery_refreshes") or {}).get(action["method"], 0)) + 1}
-                session, context, context_update = _open_context(state, str(action["method"]), refresh=bool(action.get("refresh")))
+                    update["discovery_refreshes"] = {resolved_method: int((state.get("discovery_refreshes") or {}).get(resolved_method, 0)) + 1}
+                session, context, context_update = _open_context(state, str(resolved_method), refresh=bool(action.get("refresh")))
                 update.update(context_update)
                 scoped = {**dict(state), **context_update}
                 if action["action"] == "inspect":
@@ -621,9 +646,9 @@ def discovery_node(state: Mapping[str, Any]) -> dict:
     except (DiscoveryContextUnavailable, ValueError) as exc:
         result.update(status="rejected", reason=str(exc))
         if str(exc) in {"discovery_session_unavailable", "discovery_session_identity_or_level_changed"}:
-            current = (state.get("discovery_contexts") or {}).get(str(action.get("method")))
+            current = (state.get("discovery_contexts") or {}).get(str(resolved_method))
             if current:
-                update["discovery_contexts"] = {action["method"]: {**current, "invalidated": True}}
+                update["discovery_contexts"] = {resolved_method: {**current, "invalidated": True}}
         if str(exc) not in {"context_refresh_required", "discovery_session_unavailable", "discovery_session_identity_or_level_changed"}:
             update.update(next_agent="scorer", workflow_stop_reason="discovery_action_rejected")
     except (TransportError, RequestTimeoutError, RuntimeError, OSError) as exc:
@@ -631,7 +656,7 @@ def discovery_node(state: Mapping[str, Any]) -> dict:
         update.update(next_agent="scorer", workflow_stop_reason="discovery_transport_failure", execution_status="failed")
     finally:
         if session is not None:
-            close_method_session({**dict(state), **update}, str(action.get("method")), session)
+            close_method_session({**dict(state), **update}, str(resolved_method), session)
     result["completed_at"] = _now()
     result["request_sha256"] = _hash({k: action[k] for k in discovery_action_schema(state)["properties"] if k in action})
     result["resource_use"] = {"target_requests": quota["used"], "elapsed_seconds": max(0.0, monotonic() - started),

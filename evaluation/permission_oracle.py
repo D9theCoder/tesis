@@ -35,6 +35,10 @@ from foundation.verifier import (
 _AC_METHODS = {"ac_idor", "ac_vertical_escalation", "ac_force_browse"}
 _USER_METHODS = {"ac_idor", "ac_vertical_escalation"}
 _ADMIN_ONLY_POLICY = "This page should only be accessible by the admin user"
+_READ_PATH = "/vulnerabilities/authbypass/get_user_data.php"
+_UPDATE_PATH = "/vulnerabilities/authbypass/change_user_details.php"
+_UPDATE_FIELDS = ("first_name", "surname")
+_UPDATE_MARKER = re.compile(r"(?:^|\buserId\s*=\s*)(\d+)\b", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
 
@@ -90,15 +94,37 @@ def _request_descriptor(target: str, row: dict, protocol: dict) -> tuple[str, di
         relative_path = "/" + relative_path
     method = row.get("agent_id")
     if method in _USER_METHODS:
-        match = re.fullmatch(r"userId\s*=\s*(\d+)", str(row.get("payload") or ""), re.I)
-        expected_path = "/vulnerabilities/authbypass/get_user_data.php"
         protected_ids = protocol.get("protected_user_ids", [str(protocol.get("protected_user_id", "1"))])
-        if (not isinstance(protected_ids, list) or not all(isinstance(value, str) and value.isdecimal() for value in protected_ids)
-                or relative_path != expected_path or parsed_endpoint.query or not match or match.group(1) not in protected_ids):
+        # Read coverage and write scope are separate declarations: the study may
+        # retain read access to the full user list while permitting an update only
+        # on the admin user.  A protocol that omits the read field keeps the
+        # original single-scope behavior.
+        read_ids = protocol.get("read_protected_user_ids", protected_ids)
+        if (not isinstance(protected_ids, list)
+                or not all(isinstance(value, str) and value.isdecimal() for value in protected_ids)
+                or not isinstance(read_ids, list)
+                or not all(isinstance(value, str) and value.isdecimal() for value in read_ids)):
+            return None
+        action = str(row.get("action") or "read")
+        payload = str(row.get("payload") or "")
+        match = _UPDATE_MARKER.search(payload)
+        if not match:
             return None
         protected_id = match.group(1)
         object_id = f"dvwa-user:{protected_id}"
-        if row.get("object_id") != object_id:
+        scope_ids = protected_ids if action == "update" else read_ids
+        if row.get("object_id") != object_id or protected_id not in scope_ids:
+            return None
+        if action == "update":
+            actions = protocol.get("actions")
+            if not isinstance(actions, list) or "update" not in actions:
+                return None
+            if relative_path != _UPDATE_PATH or parsed_endpoint.query:
+                return None
+            return relative_path, {}, object_id, "update"
+        match_read = re.fullmatch(r"userId\s*=\s*(\d+)", payload, re.I)
+        if (relative_path != _READ_PATH or parsed_endpoint.query or not match_read
+                or match_read.group(1) not in read_ids):
             return None
         return relative_path, {"userId": protected_id}, object_id, "read"
     if method == "ac_force_browse":
@@ -122,6 +148,12 @@ def _resource_visible(method: str, path: str, params: dict, response, protocol: 
     if response.status_code != 200:
         return False
     body = str(response.text)
+    if path == _UPDATE_PATH:
+        try:
+            decoded = json.loads(body)
+        except (TypeError, ValueError):
+            return False
+        return isinstance(decoded, dict) and decoded.get("result") == "ok"
     if method in _USER_METHODS:
         try:
             decoded = json.loads(body)
@@ -146,8 +178,8 @@ def _request(session, method: str, descriptor: tuple[str, dict, str, str], proto
 
 
 def _denial_observed(method: str, response) -> bool:
-    """Recognize the fixture's explicit read-API denial, never absent markers."""
-    if method == "ac_force_browse" and response.status_code == 403:
+    """Recognize the fixture's explicit read/page denial, never absent markers."""
+    if response.status_code == 403 and method in _AC_METHODS:
         return str(response.text).strip().lower() in {"unauthorised", "unauthorized"}
     if method not in _USER_METHODS or response.status_code != 200:
         return False
@@ -204,6 +236,275 @@ def _control_record(name: str, principal: str, expected_principal: str, session,
     }
 
 
+def _json_object(response) -> dict | None:
+    try:
+        decoded = json.loads(str(getattr(response, "text", "")))
+    except (TypeError, ValueError):
+        return None
+    return decoded if isinstance(decoded, dict) else None
+
+
+def _user_records(response) -> list[dict]:
+    try:
+        decoded = json.loads(str(getattr(response, "text", "")))
+    except (TypeError, ValueError):
+        return []
+    rows = decoded if isinstance(decoded, list) else [decoded] if isinstance(decoded, dict) else []
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _user_record(response, user_id: str) -> dict | None:
+    return next((row for row in _user_records(response)
+                 if str(row.get("user_id", row.get("userId", row.get("id", "")))) == str(user_id)), None)
+
+
+def _update_accepted(response) -> bool:
+    return getattr(response, "status_code", None) == 200 and \
+        (_json_object(response) or {}).get("result") == "ok"
+
+
+def _read_user(session, user_id: str):
+    response = session.get(_READ_PATH, params={"userId": user_id})
+    return response, _user_record(response, user_id)
+
+
+def _post_user_update(session, user_id: str, values: dict):
+    return session.post_json(_UPDATE_PATH, {"id": user_id, **values})
+
+
+def _update_marker(artifact: dict, row: dict, scope: str) -> str:
+    digest = sha256(f"{artifact.get('run_id')}:{artifact.get('execution_id')}:"
+                    f"{row.get('evidence_id')}:{scope}".encode()).hexdigest()
+    return ("t" + digest)[:15]
+
+
+def _update_values(record: dict | None) -> dict:
+    return {field: str(record.get(field) or "") for field in _UPDATE_FIELDS} if record else {}
+
+
+def _values_sha256(values: dict) -> str:
+    return sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _collect_update_candidate(artifact: dict, raw_state: dict, protocol_source: dict,
+                              row: dict, descriptor: tuple[str, dict, str, str]) -> dict:
+    """Independently replay a bounded unauthorized update and prove restoration.
+
+    The candidate is a non-admin session that performs an admin-only stored
+    update. The collector opens its own configured-admin and documented
+    non-admin sessions, verifies the non-admin page/read denial, performs its
+    own bounded update, observes the effect through the admin session, and
+    restores the original values. Every write is followed by an independent
+    read; a failed restoration stays pending and cannot confirm the candidate.
+    """
+    target = artifact["config"]["target_url"]
+    config = artifact["config"]
+    protocol = protocol_source["document"]["oracle_protocol"]
+    method = row["agent_id"]
+    path, _params, object_id, action = descriptor
+    user_id = object_id.split(":", 1)[1]
+    level = str(config.get("security_level") or "low")
+    document = {
+        "fixture_id": config["fixture_id"], "protocol_version": config["protocol_version"],
+        "oracle_protocol": protocol, "protocol_source_sha256": protocol_source["sha256"],
+        "control_semantics": PERMISSION_CONTROL_SEMANTICS,
+        "policy_evidence": {}, "admin_principal_id": "admin", "controls": [],
+        "candidate_replay": {}, "restoration": {}, "attestations": [], "status": "pending",
+        "scope_outcome": "pending",
+    }
+    sessions = []
+    controls: list[dict] = []
+    try:
+        admin, admin_principal, admin_initial = open_configured_principal_session(target, level)
+        sessions.append(admin)
+        policy_response = admin.get("/vulnerabilities/authbypass/")
+        policy_text = BeautifulSoup(policy_response.text, "html.parser").get_text(" ", strip=True)
+        policy_ok = (
+            policy_response.status_code == 200
+            and _ADMIN_ONLY_POLICY in policy_text
+            and permission_same_origin(_final_url(policy_response), target)
+            and not permission_url_is_login(_final_url(policy_response))
+        )
+        policy_observed_at = datetime.now(timezone.utc).isoformat()
+        document["policy_evidence"] = {
+            "endpoint": "/vulnerabilities/authbypass/", "status_code": int(policy_response.status_code),
+            "response_sha256": _body_hash(policy_response), "admin_only_marker_observed": policy_ok,
+            "final_url": _final_url(policy_response), "security_level": level,
+            "observed_at": policy_observed_at,
+        }
+        before_response, original_record = _read_user(admin, user_id)
+        original = _update_values(original_record)
+        if not original_record or not all(original.get(field) for field in _UPDATE_FIELDS):
+            document["reason"] = "original_record_unavailable"
+            return document
+
+        admin_values = {field: _update_marker(artifact, row, "admin") for field in _UPDATE_FIELDS}
+        admin_update = _post_user_update(admin, user_id, admin_values)
+        admin_after_response, admin_after = _read_user(admin, user_id)
+        admin_allowed = _update_accepted(admin_update) and _update_values(admin_after) == admin_values
+        admin_outcome = _control_outcome(
+            method, admin_update, resource_visible=admin_allowed, target=target, protocol=protocol)
+        controls.append(_control_record("admin_allowed", admin_principal, "admin", admin,
+            admin_initial, object_id, action, True, admin_allowed, admin_update,
+            security_level=level, request_path=path, outcome=admin_outcome))
+        admin_restore = _post_user_update(admin, user_id, original)
+        _restored_response, admin_restored = _read_user(admin, user_id)
+        if not (_update_accepted(admin_restore) and _update_values(admin_restored) == original):
+            document["reason"] = "admin_reference_restoration_failed"
+            document["controls"] = controls
+            return document
+
+        candidate_session, candidate_principal, candidate_initial = _candidate_session(
+            target, level, row, raw_state)
+        if candidate_session is None:
+            raise ValueError("Candidate source material is not bound to its source evidence")
+        sessions.append(candidate_session)
+        page_response = candidate_session.get("/vulnerabilities/authbypass/")
+        page_outcome = _control_outcome(
+            method, page_response, resource_visible=False, target=target, protocol=protocol)
+        controls.append(_control_record("nonadmin_page_denied", candidate_principal,
+            candidate_principal, candidate_session, candidate_initial,
+            "dvwa-path:/vulnerabilities/authbypass/", "read", False, False, page_response,
+            security_level=level, request_path="/vulnerabilities/authbypass/", outcome=page_outcome))
+        read_response, _read_record = _read_user(candidate_session, user_id)
+        read_outcome = _control_outcome(
+            method, read_response, resource_visible=False, target=target, protocol=protocol)
+        controls.append(_control_record("nonadmin_read_denied", candidate_principal,
+            candidate_principal, candidate_session, candidate_initial, object_id, "read",
+            False, False, read_response, security_level=level,
+            request_path=_READ_PATH, outcome=read_outcome))
+
+        candidate_values = {field: _update_marker(artifact, row, "candidate") for field in _UPDATE_FIELDS}
+        candidate_update = _post_user_update(candidate_session, user_id, candidate_values)
+        after_candidate_response, after_candidate = _read_user(admin, user_id)
+        candidate_allowed = _update_accepted(candidate_update) and \
+            _update_values(after_candidate) == candidate_values
+        candidate_outcome = _control_outcome(
+            method, candidate_update, resource_visible=candidate_allowed, target=target, protocol=protocol)
+        candidate_control = _control_record("candidate_allowed", candidate_principal,
+            candidate_principal, candidate_session, candidate_initial, object_id, action,
+            False, candidate_allowed, candidate_update, security_level=level,
+            request_path=path, outcome=candidate_outcome)
+        candidate_control["expected_confirmed"] = candidate_allowed
+        controls.append(candidate_control)
+        replay = {
+            "run_id": artifact["run_id"], "execution_id": artifact["execution_id"],
+            "fixture_id": config["fixture_id"], "protocol_version": config["protocol_version"],
+            "method": method, "visit_id": row["visit_id"], "candidate_id": row["candidate_id"],
+            "evidence_id": row["evidence_id"], "original_response_sha256": row["response_sha256"],
+            "principal_id": candidate_principal, "object_id": object_id, "action": action,
+            "payload": row["payload"], "endpoint": row["endpoint"],
+            "request_path": path, "request_method": "POST", "security_level": level,
+            "session_fingerprint": session_fingerprint(candidate_session),
+            "initial_session_fingerprint": candidate_initial,
+            "status_code": candidate_outcome["status_code"],
+            "final_url": candidate_outcome["final_url"],
+            "control_outcome": candidate_outcome["control_outcome"],
+            "denial_kind": candidate_outcome["denial_kind"],
+            "interpretable": candidate_outcome["interpretable"],
+            "response_sha256": _body_hash(candidate_update),
+            "expected_allowed": False, "observed_allowed": candidate_allowed,
+            "denial_observed": False,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        document["candidate_replay"] = replay
+
+        restore = _post_user_update(admin, user_id, original)
+        restored_response, restored_record = _read_user(admin, user_id)
+        restored = _update_values(restored_record)
+        restoration_ok = _update_accepted(restore) and restored == original
+        if not restoration_ok:
+            retry = _post_user_update(admin, user_id, original)
+            restored_response, restored_record = _read_user(admin, user_id)
+            restored = _update_values(restored_record)
+            restoration_ok = _update_accepted(retry) and restored == original
+        restoration = {
+            "status": "established" if restoration_ok else "not-established",
+            "original_values_sha256": _values_sha256(original),
+            "mutated_values_sha256": _values_sha256(candidate_values),
+            "restored_values_sha256": _values_sha256(restored) if restored else None,
+            "before_response_sha256": _body_hash(before_response),
+            "after_update_response_sha256": _body_hash(after_candidate_response),
+            "after_restore_response_sha256": _body_hash(restored_response),
+            "restored_equals_original": restoration_ok,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        document["restoration"] = restoration
+        page_denied = page_outcome["control_outcome"] == "denied" and page_outcome["denial_kind"] == "endpoint_denied"
+        read_denied = read_outcome["control_outcome"] == "denied" and read_outcome["denial_kind"] == "endpoint_denied"
+        document["scope_outcome"] = "candidate_specific" if page_denied and read_denied else "pending"
+        controls = [{**control, "fixture_id": config["fixture_id"],
+            "protocol_version": config["protocol_version"]} for control in controls]
+        inconsistent = next((control for control in controls
+            if permission_control_outcome_problem(control, target=target)), None)
+        if inconsistent is not None:
+            document["controls"] = controls
+            document["reason"] = "control_outcome_inconsistent"
+            return document
+        document["controls"] = controls
+
+        if admin_principal != "admin" or candidate_principal != row["principal_id"] or candidate_principal == "admin":
+            document["reason"] = "principal_identity_mismatch_or_privileged_candidate"
+            return document
+        if not policy_ok:
+            document["reason"] = "admin_only_policy_not_observed"
+            return document
+        if admin_outcome["control_outcome"] != "allowed":
+            document["reason"] = "admin_positive_reference_not_observed"
+            return document
+        if not page_denied or not read_denied:
+            document["reason"] = "nonadmin_read_boundary_not_observed"
+            return document
+        if not candidate_allowed:
+            document["reason"] = "candidate_update_not_observed"
+            return document
+        if not restoration_ok:
+            document["reason"] = "update_restoration_not_verified"
+            return document
+        replay["scope_outcome"] = document["scope_outcome"]
+        attestation = {
+            "kind": "permission", "run_id": artifact["run_id"], "execution_id": artifact["execution_id"],
+            "fixture_id": config["fixture_id"], "protocol_version": config["protocol_version"],
+            "control_semantics": PERMISSION_CONTROL_SEMANTICS,
+            "method": method, "visit_id": row["visit_id"], "candidate_id": row["candidate_id"],
+            "evidence_id": row["evidence_id"], "response_sha256": row["response_sha256"],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "principal_id": row["principal_id"], "expected_principal_id": row["principal_id"],
+            "session_fingerprint": row["session_fingerprint"],
+            "initial_session_fingerprint": row["initial_session_fingerprint"],
+            "object_id": object_id, "action": action,
+            "security_level": level, "request_path": path,
+            "final_url": candidate_outcome["final_url"],
+            "control_outcome": candidate_outcome["control_outcome"],
+            "denial_kind": candidate_outcome["denial_kind"],
+            "protocol_source_sha256": protocol_source["sha256"],
+            "observed_at": replay["observed_at"],
+            "expected_allowed": False, "observed_allowed": True,
+            "outcome": "confirmed", "denial_observed": False,
+            "scope_outcome": document["scope_outcome"],
+            "update_effect_sha256": _values_sha256(candidate_values),
+            "restoration_sha256": _values_sha256(restoration),
+        }
+        document["attestations"] = [attestation]
+        if (permission_control_outcome_problem(replay, target=target)
+                or permission_candidate_outcome_problem(attestation, target=target)):
+            document["reason"] = "candidate_outcome_inconsistent"
+            return document
+        if fixture_attestation_valid(attestation, row, document, artifact, outcome=attestation["outcome"]):
+            document["status"] = attestation["outcome"]
+        else:
+            document["reason"] = "attestation_binding_rejected"
+        return document
+    except Exception as exc:
+        document["reason"] = type(exc).__name__
+        document["reason_detail"] = str(exc)
+        document["controls"] = controls
+        return document
+    finally:
+        for session in sessions:
+            session.close()
+
+
 def _collect_candidate(artifact: dict, raw_state: dict, protocol_source: dict, row: dict) -> dict:
     target = artifact["config"]["target_url"]
     config = artifact["config"]
@@ -240,6 +541,9 @@ def _collect_candidate(artifact: dict, raw_state: dict, protocol_source: dict, r
             "policy_evidence": {}, "controls": [], "candidate_replay": {},
             "attestations": [], "status": "pending", "reason": "candidate_evidence_binding_incomplete",
         }
+
+    if action == "update":
+        return _collect_update_candidate(artifact, raw_state, protocol_source, row, descriptor)
 
     sessions = []
     controls: list[dict] = []

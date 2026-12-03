@@ -27,8 +27,9 @@ def build_orchestrator_prompt(*, state: dict) -> str:
             {method: statuses_snapshot(state, method) for method in methods}, known)
         changing['akg_guidance'] = [r for node in sorted(known) for r in graph.get_next_actions(node)
                                     if r.get('target_agent') in set(methods)]
-    return ('Request one permitted action. Use its exact context_id and catalog group. '
-            'For measure use action=measure and tool=catalog, with the method, prerequisite and catalog:<method> probe_group; '
+    return ('Request one permitted action. For measure and select, send the exact context_id supplied for the chosen '
+            'method (copy it from that tool row). '
+            'For measure use action=measure and tool=catalog, with the method, prerequisite, context_id and catalog:<method> probe_group; '
             'do not send endpoint. For select use action=select and tool=method, with the method and context_id. '
             'For inspect use action=inspect and tool=page (with endpoint) or tool=evidence (with evidence_ref). '
             'For continuation, use the supplied {source,target_method,context_sha256}; measure in that source context before selecting. '

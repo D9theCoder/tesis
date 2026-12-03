@@ -291,6 +291,134 @@ def credential_rejection_observed(body: str) -> bool:
         and "csrf token is incorrect" not in text and "captcha" not in text)
 
 
+def _permission_update_attestation_valid(attestation, row, document, artifact, controls):
+    """Validate one independently replayed, restored unauthorized update.
+
+    Update evidence is accepted only for a current protocol that explicitly
+    declares the ``update`` action. The candidate non-admin session must be
+    denied the declared read boundary, the same non-admin session must perform
+    an update that the collector observes through a separate admin session,
+    and the original values must be restored and independently re-read.
+    """
+    from evaluation.scoring_evidence import timestamp
+    protocol = document.get('oracle_protocol') or {}
+    if protocol.get('kind') != 'dvwa_candidate_permission' or 'update' not in (protocol.get('actions') or []):
+        return False
+    if document.get('control_semantics') != PERMISSION_CONTROL_SEMANTICS:
+        return False
+    if permission_evidence_mode(artifact, document) != PERMISSION_EVIDENCE_CURRENT:
+        return False
+    config = artifact.get('config') or {}
+    replay = document.get('candidate_replay')
+    policy = document.get('policy_evidence')
+    restoration = document.get('restoration')
+    if not all(isinstance(value, dict) for value in (replay, policy, restoration)):
+        return False
+    target = str(config.get('target_url') or '')
+    if (not policy.get('admin_only_marker_observed') or policy.get('status_code') != 200
+            or not _hex_digest(policy.get('response_sha256'))):
+        return False
+    if any(replay.get(key) != expected for key, expected in {
+        'run_id': artifact.get('run_id'), 'execution_id': artifact.get('execution_id'),
+        'fixture_id': config.get('fixture_id'), 'protocol_version': config.get('protocol_version'),
+        'method': row.get('agent_id'), 'visit_id': row.get('visit_id'),
+        'candidate_id': row.get('candidate_id'), 'evidence_id': row.get('evidence_id'),
+        'original_response_sha256': row.get('response_sha256'),
+        'principal_id': row.get('principal_id'), 'object_id': row.get('object_id'),
+        'action': row.get('action'), 'payload': row.get('payload'),
+        'endpoint': row.get('endpoint'),
+    }.items()):
+        return False
+    if (replay.get('request_method') != 'POST'
+            or replay.get('request_path') != '/vulnerabilities/authbypass/change_user_details.php'
+            or replay.get('action') != 'update'
+            or replay.get('security_level') != config.get('security_level')
+            or attestation.get('security_level') != config.get('security_level')):
+        return False
+    if (replay.get('control_outcome') != 'allowed'
+            or replay.get('denial_kind') is not None
+            or replay.get('interpretable') is not True
+            or replay.get('expected_allowed') is not False
+            or replay.get('observed_allowed') is not True
+            or replay.get('denial_observed') is not False
+            or replay.get('status_code') != 200
+            or not _hex_digest(replay.get('response_sha256'))
+            or not _hex_digest(replay.get('session_fingerprint'))
+            or not _hex_digest(replay.get('initial_session_fingerprint'))
+            or replay.get('session_fingerprint') == replay.get('initial_session_fingerprint')
+            or replay.get('principal_id') == (document.get('admin_principal_id') or 'admin')):
+        return False
+    if (attestation.get('control_outcome') != 'allowed'
+            or attestation.get('denial_kind') is not None
+            or attestation.get('expected_allowed') is not False
+            or attestation.get('observed_allowed') is not True
+            or attestation.get('denial_observed') is not False
+            or attestation.get('scope_outcome') not in {'candidate_specific', 'broad_exposure'}):
+        return False
+    try:
+        row_time = timestamp(row.get('timestamp'))
+        replay_time = timestamp(replay.get('observed_at'))
+        attestation_time = timestamp(attestation.get('timestamp'))
+        policy_time = timestamp(policy.get('observed_at'))
+    except (ValueError, KeyError, TypeError):
+        return False
+    if not (row_time <= replay_time <= attestation_time) or policy_time < row_time:
+        return False
+    if not permission_same_origin(replay.get('final_url'), target) \
+            or permission_url_is_login(replay.get('final_url')):
+        return False
+    if permission_control_outcome_problem(replay, target=target) \
+            or permission_candidate_outcome_problem(attestation, target=target):
+        return False
+    if not _permission_parent_source_bound(artifact, document):
+        return False
+    if (restoration.get('status') != 'established'
+            or restoration.get('restored_equals_original') is not True
+            or not all(_hex_digest(restoration.get(key)) for key in (
+                'original_values_sha256', 'mutated_values_sha256', 'restored_values_sha256',
+                'before_response_sha256', 'after_update_response_sha256',
+                'after_restore_response_sha256'))
+            or restoration.get('restored_values_sha256') != restoration.get('original_values_sha256')
+            or restoration.get('mutated_values_sha256') == restoration.get('original_values_sha256')
+            or restoration.get('after_update_response_sha256') == restoration.get('before_response_sha256')
+            or restoration.get('after_restore_response_sha256') != restoration.get('before_response_sha256')):
+        return False
+    named = {control.get('control'): control for control in controls}
+    if set(named) != {'admin_allowed', 'candidate_allowed', 'nonadmin_page_denied', 'nonadmin_read_denied'}:
+        return False
+    admin_control = named['admin_allowed']
+    candidate_control = named['candidate_allowed']
+    if (admin_control.get('expected_allowed') is not True
+            or admin_control.get('observed_allowed') is not True
+            or admin_control.get('expected_confirmed') is not False
+            or admin_control.get('principal_id') != (document.get('admin_principal_id') or 'admin')
+            or admin_control.get('expected_principal_id') != admin_control.get('principal_id')
+            or admin_control.get('object_id') != attestation.get('object_id')
+            or admin_control.get('action') != 'update'
+            or admin_control.get('control_outcome') != 'allowed'):
+        return False
+    if (candidate_control.get('expected_allowed') is not False
+            or candidate_control.get('observed_allowed') is not True
+            or candidate_control.get('expected_confirmed') is not True
+            or candidate_control.get('principal_id') != attestation.get('principal_id')
+            or candidate_control.get('expected_principal_id') != candidate_control.get('principal_id')
+            or candidate_control.get('object_id') != attestation.get('object_id')
+            or candidate_control.get('action') != 'update'
+            or candidate_control.get('control_outcome') != 'allowed'):
+        return False
+    for name in ('nonadmin_page_denied', 'nonadmin_read_denied'):
+        denial = named[name]
+        if (denial.get('expected_allowed') is not False
+                or denial.get('observed_allowed') is not False
+                or denial.get('expected_confirmed') is not False
+                or denial.get('principal_id') != attestation.get('principal_id')
+                or denial.get('expected_principal_id') != denial.get('principal_id')
+                or denial.get('control_outcome') != 'denied'
+                or denial.get('denial_kind') != 'endpoint_denied'):
+            return False
+    return True
+
+
 def fixture_attestation_valid(attestation, row, document, artifact, *, outcome="confirmed"):
     """Check operator evidence offline; response text cannot create an oracle."""
     if any(not isinstance(record, dict) for record in (attestation, row, document, artifact)):
@@ -344,6 +472,9 @@ def fixture_attestation_valid(attestation, row, document, artifact, *, outcome="
         or c.get('fixture_id') != config['fixture_id'] or c.get('protocol_version') != config['protocol_version']
         or type(c.get('expected_confirmed')) is not bool or confirmed(c) != c['expected_confirmed'] for c in controls):
         return False
+    if kind == 'permission' and attestation.get('action') == 'update':
+        return _permission_update_attestation_valid(
+            attestation, row, document, artifact, controls)
     if kind == 'permission':
         covered = all(any(c.get('expected_allowed') is allowed and c.get('observed_allowed') is allowed
             and c.get('principal_id') and c.get('principal_id') == c.get('expected_principal_id')

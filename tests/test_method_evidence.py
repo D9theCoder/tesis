@@ -1,5 +1,6 @@
 """Static-method verifier units, independent of setup, discovery and graph execution."""
 from importlib import import_module
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -97,3 +98,84 @@ def test_credential_parser_does_not_send_strategy_prose_as_password():
     assert _parse_credential('not-a-credential') == ('', '')
     assert _credential_params('admin', 'password', 'token') == {
         'username': 'admin', 'password': 'password', 'Login': 'Login', 'user_token': 'token'}
+
+
+class _UpdateSession:
+    def __init__(self, users, *, mutate=True):
+        self.users = users
+        self.mutate = mutate
+        self.http = self
+        self.cookies = {'PHPSESSID': f'update-{id(self)}'}
+
+    def _response(self, text):
+        return SimpleNamespace(text=text, status_code=200,
+                               url='http://fixture.invalid/dvwa/vulnerabilities/authbypass/')
+
+    def get(self, path, params=None):
+        rows = [self.users[key] for key in sorted(self.users)]
+        return self._response(json.dumps(rows, sort_keys=True, separators=(',', ':')))
+
+    def post_json(self, path, body):
+        if self.mutate:
+            record = self.users.setdefault(str(body['id']), {'user_id': str(body['id'])})
+            record['first_name'] = body['first_name']
+            record['surname'] = body['surname']
+        return self._response('{"result":"ok"}')
+
+    def close(self):
+        pass
+
+
+def test_ac_high_update_agent_verifies_effect_and_restores(monkeypatch):
+    module = import_module('agents.access_control.ac_vertical_escalation_agent')
+    original = {'user_id': '1', 'first_name': 'admin', 'surname': 'admin'}
+    users = {'1': dict(original)}
+    administrator = _UpdateSession(users)
+    nonadmin = _UpdateSession(users)
+    monkeypatch.setattr(module, 'open_configured_principal_session',
+                        lambda *_args, **_kwargs: (administrator, 'admin', 'initial'))
+    evidence = module._attempt_update(
+        nonadmin, 'http://fixture.invalid/dvwa', 'high', '1', 'candidate-1')
+    assert evidence['update_effect_verified'] is True
+    assert evidence['restoration_verified'] is True
+    assert users['1'] == original
+
+
+def test_ac_high_update_agent_rejects_an_unobserved_effect(monkeypatch):
+    module = import_module('agents.access_control.ac_vertical_escalation_agent')
+    original = {'user_id': '1', 'first_name': 'admin', 'surname': 'admin'}
+    users = {'1': dict(original)}
+    administrator = _UpdateSession(users)
+    nonadmin = _UpdateSession(users, mutate=False)
+    monkeypatch.setattr(module, 'open_configured_principal_session',
+                        lambda *_args, **_kwargs: (administrator, 'admin', 'initial'))
+    evidence = module._attempt_update(
+        nonadmin, 'http://fixture.invalid/dvwa', 'high', '1', 'candidate-1')
+    assert evidence['update_effect_verified'] is False
+    assert evidence['restoration_verified'] is True
+    assert evidence['update_error'] == 'update_effect_not_observed'
+    assert users['1'] == original
+
+
+def test_ac_high_update_is_not_attempted_for_an_unprotected_object(monkeypatch):
+    module = import_module('agents.access_control.ac_vertical_escalation_agent')
+    original = {'user_id': '1', 'first_name': 'admin', 'surname': 'admin'}
+    users = {'1': dict(original), '2': {'user_id': '2', 'first_name': 'Gordon', 'surname': 'Brown'}}
+    nonadmin = _UpdateSession(users)
+    calls = []
+    def denied_get(path, params=None):
+        calls.append((path, params))
+        return SimpleNamespace(text='{"result":"fail","error":"Access denied"}', status_code=200,
+                               url='http://fixture.invalid/dvwa/vulnerabilities/authbypass/get_user_data.php')
+    nonadmin.get = denied_get
+    nonadmin.post_json = lambda *_args, **_kwargs: pytest.fail('unprotected update must not be sent')
+    monkeypatch.setattr(module, 'open_configured_principal_session',
+                        lambda *_args, **_kwargs: pytest.fail('no admin control for an unprotected object'))
+    tried, confirmed, events = module._attempt_exploit(
+        nonadmin, [CandidatePayload('2', 'candidate-2')], set(),
+        target_url='http://fixture.invalid/dvwa', security_level='high',
+        allow_update=True, protected_update_ids={'1'})
+    assert tried == ['2']
+    assert confirmed == []
+    assert events and events[0]['payload']['signal_detected'] is False
+    assert users['2'] == {'user_id': '2', 'first_name': 'Gordon', 'surname': 'Brown'}
