@@ -1644,6 +1644,36 @@ def component_pending_reasons(artifact, method, rows, components, selection_evid
     return reasons
 
 
+def _artifact_payload_mode(artifact):
+    if not isinstance(artifact, dict):
+        return None
+    for candidate in (
+        artifact.get('payload_mode'),
+        (artifact.get('config') or {}).get('payload_mode')
+        if isinstance(artifact.get('config'), dict) else None,
+        (artifact.get('final_state') or {}).get('payload_mode')
+        if isinstance(artifact.get('final_state'), dict) else None,
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip().lower()
+    return None
+
+
+def _row_origin_kind(artifact, row):
+    provenance = row.get('provenance') if isinstance(row, dict) else None
+    kind = origin_kind(provenance)
+    if kind:
+        return kind
+    cid = row.get('candidate_id') if isinstance(row, dict) else None
+    state = artifact.get('final_state') if isinstance(artifact, dict) else None
+    if cid and isinstance(state, dict):
+        state_prov = (state.get('payload_provenance') or {}).get(cid)
+        kind = origin_kind(state_prov)
+        if kind:
+            return kind
+    return origin_kind(row.get('candidate') if isinstance(row, dict) else None)
+
+
 def automatic_components(artifact, method, rows, *, dependencies=None):
     selection, evidence = selection_grade(artifact, method)
     dependencies = list(verified_dependencies(artifact)
@@ -1669,6 +1699,16 @@ def automatic_components(artifact, method, rows, *, dependencies=None):
                    if r.get('eligible') and r.get('base_proof') == 3 and r.get('candidate_id')}
         if not row_ids or row_ids & verified_ids:
             exploit = 4
+    # In hybrid mode, cap Sexploit at 2 when every verified-exploit candidate
+    # came solely from static seeds (no LLM-generated or chain-derived hit).
+    if exploit is not None and exploit > 2 and _artifact_payload_mode(artifact) == 'hybrid':
+        verified_rows = [
+            row for row, tier in zip(eligible, exploit_tiers) if tier == 3
+        ]
+        if verified_rows:
+            kinds = [_row_origin_kind(artifact, row) for row in verified_rows]
+            if all(kind in STATIC_ORIGIN_KINDS for kind in kinds):
+                exploit = 2
     output, output_reason = output_grade(artifact, method)
     # Schain is the run's best chain grade; the other automatic dimensions are
     # scoped to the selected method by their own rubric statements.
