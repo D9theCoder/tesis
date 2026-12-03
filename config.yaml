@@ -158,13 +158,15 @@ llm_runtime:
     orchestrator:
       temperature: 0
       # Shared ceiling includes reasoning and the final structured response.
-      max_tokens: 8192
+      # The provider accepted this cap; a model-level output ceiling may still bind.
+      max_tokens: 128000
       structured_output: auto
 
     payload_generator:
       temperature: 0
-      # Leave room for reasoning before the final payload JSON.
-      max_tokens: 8192
+      # Shared ceiling includes reasoning and the final payload JSON.
+      # The provider accepted this cap; a model-level output ceiling may still bind.
+      max_tokens: 128000
       structured_output: auto
 
 # -----------------------------------------------------------------------------
