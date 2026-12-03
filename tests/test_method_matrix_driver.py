@@ -32,7 +32,8 @@ scoring_evaluator:
     # Only external research pins are fixtures; environment resolution and
     # frozen-plan serialization/verification use the production implementation.
     pins = {'target': {}, 'profile': {}, 'oracle_sources': [],
-        'fixture_id': None, 'protocol_version': None, 'evaluator': {}}
+        'fixture_id': None, 'protocol_version': None, 'evaluator': {},
+        'task_catalog': {'sha256': 'f' * 64, 'task_ids': []}}
     monkeypatch.setattr(matrix, '_validate_config', lambda config: dict(pins))
     monkeypatch.setattr(matrix, '_source_hashes', lambda root: {'runtime.py': 'unchanged'})
     policy = tmp_path / 'policy.json'

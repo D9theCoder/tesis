@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from unittest.mock import MagicMock, patch
 
 
-from agents.sqli.sqli_union_agent import sqli_union_agent
 from core.payload_policy import PAYLOAD_POLICY_VERSION
 from tests.support import ready_state
 from foundation.payload_library import PayloadLibrary
@@ -79,10 +79,14 @@ def test_union_medium_bypass_confirms_with_limit_variant():
     session.post.side_effect = mock_get
     state = _make_state("sqli_union", "medium", [probe_seed, limit_seed])
 
-    with patch("agents.sqli.sqli_union_agent.DVWASession", return_value=session):
-        result = sqli_union_agent(state)
+    module = import_module("agents.sqli.sqli_union_agent")
+    with patch.object(module, "open_method_session", return_value=session), \
+            patch.object(module, "agent_visit_gate", return_value={
+                "allow": True, "stop": None, "gate": {}}), \
+            patch.object(module, "method_probe_reuse", return_value=(
+                {"precondition_status": {"union_select_possible": "true"}}, [])):
+        result = module.sqli_union_agent(state)
 
-    assert result["scores"]["sqli_union"] >= 3
     assert result["confirmed_vulns"] == ["sqli_union_confirmed"]
     assert result["verifier_decision"]["decision"] == "confirmed"
     assert limit_seed["payload_or_logic"] in result["tried_payloads"]["sqli_union"]

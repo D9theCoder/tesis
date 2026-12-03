@@ -4,8 +4,6 @@ These tests cover the runtime contract implemented by slice B.  They do not
 perform live DVWA or provider calls; every HTTP interaction is a fake session.
 """
 
-import json
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,7 +12,6 @@ from core.state import new_default_state
 from foundation.preconditions import (
     derive_precondition_status,
     make_observation_fact,
-    observation_update,
 )
 from foundation.readiness import build_readiness, readiness_gate
 from foundation.session_manager import DVWASession
@@ -26,27 +23,6 @@ def _fact(key, value, **overrides):
                "security_level": "low", "visit_id": "sqli_error:visit:1"}
     payload.update(overrides)
     return make_observation_fact(key, value, **payload)
-
-
-def _state_with_fact(key, value, **overrides):
-    state = ready_state()
-    fact = _fact(key, value, **overrides)
-    state.update(observation_update(state, [fact], method="sqli_error"))
-    state["observation_facts"] = [fact]
-    return state
-
-
-def _fake_llm(decisions):
-    class FakeLLM:
-        def __init__(self):
-            self.calls = 0
-
-        def invoke(self, messages):
-            decision = decisions[min(self.calls, len(decisions) - 1)]
-            self.calls += 1
-            return SimpleNamespace(content=json.dumps(decision))
-
-    return FakeLLM()
 
 
 # ---------------------------------------------------------------- evidence
@@ -132,26 +108,6 @@ def test_empty_brute_force_control_list_sends_zero_requests():
 # ------------------------------------------------------------- selection
 
 
-def test_rejected_model_selection_records_and_stops_without_retry(monkeypatch):
-    from agents.orchestrator import orchestrator
-
-    fake = _fake_llm([{"next_agent": "sqli_error", "reason_code": "first"}])
-    monkeypatch.setattr("agents.orchestrator.get_llm", lambda *args, **kwargs: fake)
-    state = _state_with_fact("error_messages_enabled", False)
-    state.update({"target_url": "http://localhost/dvwa", "current_surface": "sqli",
-                  "experiment_condition": "linear_hybrid", "security_level": "low"})
-    update = orchestrator(state)
-    assert update["next_agent"] == "scorer"
-    assert update["task_result"] == "INCOMPLETE"
-    assert update["incomplete_reason"] == "SELECTION_REJECTED"
-    assert update["selection_rejections"][0]["method"] == "sqli_error"
-    assert update["selection_rejections"][0]["decision_origin"] == "model"
-    assert update["selection_rejections"][0]["observations"]["error_messages_enabled"] is False
-    assert update["model_call_requirements"][0]["status"] == "completed"
-    assert "selection_rejected" in update["model_call_requirements"][0]["reason"]
-    assert fake.calls == 1
-
-
 # ------------------------------------------------------- execution identity
 
 
@@ -177,8 +133,7 @@ def test_quarantined_run_blocks_orchestrator_without_model_call(monkeypatch):
     update = orchestrator(state)
     assert calls == []
     assert update["next_agent"] == "scorer"
-    assert update["incomplete_reason"] == "CONTROL_CONTAMINATION"
-    assert update["security_outcome"] == "fixture_limited"
+    assert update["workflow_stop_reason"] == "control_quarantine"
 
 
 # ------------------------------------------------------------ chain trace

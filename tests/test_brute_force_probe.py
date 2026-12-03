@@ -29,14 +29,14 @@ def test_invalid_credentials_are_not_reported_as_exploit_success(module):
         elapsed_ms=20.0,
     )
 
-    score, _tried, confirmed, events, _credentials, boundary = module._attempt_exploit(
+    tried, confirmed, events, _credentials, boundary = module._attempt_exploit(
         session,
         ["admin:wrong"],
         set(),
         "low",
     )
 
-    assert score == 0
+    assert tried == ["admin:wrong"]
     assert confirmed == []
     assert boundary is False
     assert [event["payload"]["success"] for event in events] == [False]

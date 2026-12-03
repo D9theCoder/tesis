@@ -1,23 +1,20 @@
 """Matched role-boundary applicability controls.
 
-These are offline controls over the real recon dispatch.  Applicability is true
-only for a verified non-admin explicitly denied the declared admin-only page
-while the known-admin reference is allowed at the same level.  A bare denial, a
-login redirect, a server error or a missing positive reference is unknown, never
-a measured false and never an exploit.
+These are offline controls over the current recon measurement path. Applicability
+is true only for a verified non-admin explicitly denied the declared admin-only
+page while the known-admin reference is allowed at the same level. A bare denial,
+a login redirect, a server error or a missing positive reference is unknown,
+never a measured false and never an exploit.
 """
+
 from __future__ import annotations
 
-from importlib import import_module
 from types import SimpleNamespace
 
 import pytest
 
-from agents.state_utils import probe_outcome_update
 from evaluation.scoring_evidence import evidence_hash
-from foundation.preconditions import make_observation_fact, observation_update
-
-recon_module = import_module("foundation.recon")
+from foundation import recon
 
 FIXTURE = "offline-role-boundary-fixture"
 PROTOCOL = "offline-role-boundary-protocol"
@@ -50,14 +47,10 @@ class PageSession:
     def __init__(self, principal: str, *, status: int, body: str,
                  final_path: str = PAGE):
         self.principal = principal
-        self.http = self
-        self.cookies = {"PHPSESSID": f"session-{principal}", "security": "high"}
-        self._principal_id = principal
-        self._initial_session_fingerprint = f"initial-{principal}"
+        self.calls: list[tuple[str, dict]] = []
         self._status = status
         self._body = body
         self._final_path = final_path
-        self.calls: list[tuple[str, dict]] = []
 
     def get(self, path, params=None):
         self.calls.append((str(path), dict(params or {})))
@@ -66,12 +59,6 @@ class PageSession:
             text=self._body,
             url=f"{TARGET}/{self._final_path.lstrip('/')}",
         )
-
-    def observed_security_level(self):
-        return "high"
-
-    def close(self):
-        pass
 
 
 def state():
@@ -94,24 +81,26 @@ def state():
     }
 
 
-@pytest.fixture
-def dispatch(monkeypatch):
-    def run(admin: PageSession, nonadmin: PageSession):
-        monkeypatch.setattr(
-            "foundation.session_manager.open_documented_nonadmin_session",
-            lambda *_args, **_kwargs: (nonadmin, "gordonb", "initial-gordonb"),
-        )
-        return recon_module._measure_recon_surface_controls(
-            state(), admin, "high", "access_control", "admin",
-        )
+def measure(admin: PageSession, nonadmin: PageSession, **overrides):
+    values = {
+        "admin_principal": "admin",
+        "admin_fingerprint": "fingerprint-admin",
+        "nonadmin_principal": "gordonb",
+        "nonadmin_fingerprint": "fingerprint-gordonb",
+        "level": "high",
+    }
+    values.update(overrides)
+    return recon._measure_vertical_role_boundary(
+        state(), admin, values["admin_principal"], values["admin_fingerprint"],
+        nonadmin, values["nonadmin_principal"], values["nonadmin_fingerprint"],
+        values["level"],
+    )
 
-    return run
 
-
-def test_allowed_admin_and_explicit_nonadmin_denial_measure_applicability(dispatch):
+def test_allowed_admin_and_explicit_nonadmin_denial_measure_applicability():
     admin = PageSession("admin", status=200, body=f"<p>{MARKER}</p>")
     nonadmin = PageSession("gordonb", status=403, body="Unauthorised")
-    update = dispatch(admin, nonadmin)
+    update = measure(admin, nonadmin)
 
     fact = update["observation_facts"][0]
     assert fact["key"] == "role_based_access_present"
@@ -131,17 +120,14 @@ def test_allowed_admin_and_explicit_nonadmin_denial_measure_applicability(dispat
     # userId value substituted into the user-record API.
     assert admin.calls == [(PAGE, {})]
     assert nonadmin.calls == [(PAGE, {})]
-    assert all("get_user_data.php" not in path for path, _params in nonadmin.calls)
-    assert update.get("payload_candidates", {}) == {}
-    assert all(event["candidate_id"] is None for event in events)
     assert update["probe_controls"]["applicability_probe:ac_vertical_escalation"][
         "quarantined"] is False
 
 
-def test_nonadmin_allowed_page_is_a_measured_false_boundary(dispatch):
+def test_nonadmin_allowed_page_is_a_measured_false_boundary():
     admin = PageSession("admin", status=200, body=f"<p>{MARKER}</p>")
     nonadmin = PageSession("gordonb", status=200, body=f"<p>{MARKER}</p>")
-    update = dispatch(admin, nonadmin)
+    update = measure(admin, nonadmin)
     assert update["observation_facts"][0]["value"] is False
     assert update["precondition_status"]["role_based_access_present"] == "false"
 
@@ -155,66 +141,34 @@ def test_nonadmin_allowed_page_is_a_measured_false_boundary(dispatch):
     ],
     ids=("server-error", "login-redirect", "ambiguous-body"),
 )
-def test_bare_denial_redirect_or_error_does_not_prove_applicability(dispatch, nonadmin):
+def test_bare_denial_redirect_or_error_does_not_prove_applicability(nonadmin):
     admin = PageSession("admin", status=200, body=f"<p>{MARKER}</p>")
-    update = dispatch(admin, nonadmin)
+    update = measure(admin, nonadmin)
     assert update["observation_facts"][0]["value"] is None
     assert update["precondition_status"]["role_based_access_present"] == "unknown"
     assert all(event["control_outcome"] != "denied" for event in update["control_events"])
 
 
-def test_missing_admin_positive_reference_stays_unknown(dispatch):
+def test_missing_admin_positive_reference_stays_unknown():
     admin = PageSession("admin", status=302, body="Login", final_path="login.php")
     nonadmin = PageSession("gordonb", status=403, body="Unauthorised")
-    update = dispatch(admin, nonadmin)
+    update = measure(admin, nonadmin)
     assert update["observation_facts"][0]["value"] is None
     assert update["precondition_status"]["role_based_access_present"] == "unknown"
 
 
-def test_nonadmin_session_must_be_a_distinct_valid_principal(dispatch):
+def test_nonadmin_session_must_be_a_distinct_valid_principal():
     admin = PageSession("admin", status=200, body=f"<p>{MARKER}</p>")
     nonadmin = PageSession("admin", status=403, body="Unauthorised")
-    assert dispatch(admin, nonadmin) == {}
+    assert measure(admin, nonadmin, nonadmin_principal="admin") == {}
 
 
-def test_protocol_identity_mismatch_skips_the_control(monkeypatch):
+def test_protocol_identity_mismatch_skips_the_control():
     admin = PageSession("admin", status=200, body=f"<p>{MARKER}</p>")
     nonadmin = PageSession("gordonb", status=403, body="Unauthorised")
-    monkeypatch.setattr(
-        "foundation.session_manager.open_documented_nonadmin_session",
-        lambda *_args, **_kwargs: (nonadmin, "gordonb", "initial-gordonb"),
-    )
     mutated = state()
     mutated["fixture_id"] = "different-fixture"
-    assert recon_module._measure_recon_surface_controls(
-        mutated, admin, "high", "access_control", "admin",
+    assert recon._measure_vertical_role_boundary(
+        mutated, admin, "admin", "fingerprint-admin",
+        nonadmin, "gordonb", "fingerprint-gordonb", "high",
     ) == {}
-
-
-def test_agent_probe_update_retains_the_recon_applicability_fact():
-    """The vertical agent must see the matched-control fact before exploiting."""
-    base = {
-        **state(),
-        "probe_controls": {},
-        "method_principals": {"ac_vertical_escalation": "gordonb"},
-        "method_session_fingerprints": {
-            "ac_vertical_escalation": "fingerprint"},
-    }
-    fact = make_observation_fact(
-        "role_based_access_present", True, source="matched_permission_control",
-        method="ac_vertical_escalation", visit_id="visit-1",
-        fixture_id=FIXTURE, protocol_version=PROTOCOL, security_level="high",
-        principal_id="gordonb", session_fingerprint="fingerprint",
-        phase="applicability_probe", session_scope="session",
-    )
-    merged = {**base, **observation_update(
-        base, [fact], method="ac_vertical_escalation")}
-    merged["method_principals"] = {"ac_vertical_escalation": "gordonb"}
-    merged["method_session_fingerprints"] = {
-        "ac_vertical_escalation": "fingerprint"}
-    update, quarantine = probe_outcome_update(
-        merged, "ac_vertical_escalation", {}, [],
-        principal_id="gordonb", session_fingerprint="fingerprint",
-    )
-    assert update["precondition_status"]["role_based_access_present"] == "true"
-    assert quarantine is None

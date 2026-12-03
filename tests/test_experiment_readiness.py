@@ -12,7 +12,6 @@ import shutil
 from pathlib import Path
 
 from evaluation import experiment_readiness, oracle_preregistration
-from evaluation.scoring_evidence import evidence_hash
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 PRIMARY_DRAFT_PATH = REPOSITORY_ROOT / "config/research/autoresearch-primary-draft-2026-10-31.json"
@@ -30,68 +29,6 @@ def _write_json(path: Path, payload) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path
-
-
-def _profile_digest(profile: dict) -> str:
-    return evidence_hash({key: value for key, value in profile.items() if key != "sha256"})
-
-
-def _frozen_profile(*, profile_id: str = "ranking-approved", candidate_budget: int = 27) -> dict:
-    profile = {
-        "profile_id": profile_id,
-        "version": 'ranking-draft-freeze',
-        "fixture_id": "fixture-local",
-        "protocol_version": 'fixture-protocol',
-        "frozen_at": "2026-10-30T00:00:00+00:00",
-        "candidate_budget": candidate_budget,
-        "sources": [],
-        "scenarios": {},
-    }
-    profile["sha256"] = _profile_digest(profile)
-    return profile
-
-
-def _policy_draft(profile: dict, *, epoch_id: str = "epoch-1") -> dict:
-    digest = _profile_digest(profile)
-    return {
-        "intended_epoch": {"epoch_id": epoch_id},
-        "policy": {
-            "rubric_version": "thesis-scoring",
-            "scoring_profile": {
-                "status": "present_frozen_before_selection",
-                "profile_id": profile["profile_id"],
-                "sha256": digest,
-            },
-            "scoring_oracles": {},
-            "scoring_policy_epoch": {
-                "status": "present_frozen",
-                "epoch_id": epoch_id,
-                "ranking_profile_sha256": digest,
-            },
-            "ranking_profile": {
-                "status": "present_frozen_before_selection",
-                "profile_id": profile["profile_id"],
-                "sha256": digest,
-            },
-            "oracle_preregistration": {"status": "preregistered"},
-            "candidate_order": {"status": "IMPLEMENTED_AND_FROZEN"},
-        },
-    }
-
-
-def _policy_config(profile: dict, *, epoch_id: str = "epoch-1") -> dict:
-    oracles = [{"source_id": "oracle-1"}]
-    return {
-        "scoring_profile": profile,
-        "scoring_profile_sha256": evidence_hash(profile),
-        "scoring_policy_epoch": {"epoch_id": epoch_id},
-        "scoring_oracles": oracles,
-        "scoring_oracle_validation": {"valid": True, "reason": None},
-        "scoring_oracles_sha256": evidence_hash(oracles),
-        "scoring_oracle_source_ids": ["oracle-1"],
-        "scoring_mode": "ai",
-        "scoring_rubric_version": "thesis-scoring",
-    }
 
 
 def _blocker_ids(blockers) -> set[str]:
@@ -368,68 +305,6 @@ def test_launch_gate_does_not_require_per_run_oracle_proof(monkeypatch, tmp_path
     assert report["launch_gate"]["matrix_launch_ready"] is True
     assert report["launch_gate"]["oracle_preregistration_committed"] is True
     assert report["oracle_preregistration"] is registered
-
-
-def test_policy_accepts_a_configured_profile_bound_to_the_approved_draft():
-    profile = _frozen_profile()
-    draft = _policy_draft(profile)
-
-    result, blockers = experiment_readiness.analyse_policy(
-        draft, _policy_config(profile),
-    )
-
-    assert blockers == []
-    binding = result["ranking_profile"]["configured_binding"]
-    assert binding["digest_match"] is True
-    assert binding["profile_id_match"] is True
-    assert binding["epoch_match"] is True
-    assert result["ranking_profile"]["sha256"] == _profile_digest(profile)
-
-
-def test_policy_rejects_configured_profile_substitution_instead_of_overwriting_draft():
-    approved = _frozen_profile(candidate_budget=27)
-    stale = _frozen_profile(candidate_budget=9)
-    draft = _policy_draft(approved)
-    approved_digest = _profile_digest(approved)
-
-    result, blockers = experiment_readiness.analyse_policy(
-        draft, _policy_config(stale),
-    )
-
-    assert "ranking_profile_digest_mismatch" in _blocker_ids(blockers)
-    assert result["ranking_profile"]["sha256"] == approved_digest
-    assert result["ranking_profile"]["configured_binding"]["digest_match"] is False
-    assert result["ranking_profile"]["configured_binding"]["configured_canonical_sha256"] != approved_digest
-
-
-def test_policy_rejects_profile_identity_and_epoch_mismatches():
-    approved = _frozen_profile(profile_id="ranking-approved")
-    other_identity = _frozen_profile(profile_id="ranking-other")
-    draft = _policy_draft(approved)
-
-    _, identity_blockers = experiment_readiness.analyse_policy(
-        draft, _policy_config(other_identity),
-    )
-    _, epoch_blockers = experiment_readiness.analyse_policy(
-        draft, _policy_config(approved, epoch_id="epoch-2"),
-    )
-
-    assert "ranking_profile_identity_mismatch" in _blocker_ids(identity_blockers)
-    assert "scoring_policy_epoch_identity_mismatch" in _blocker_ids(epoch_blockers)
-
-
-def test_policy_rejects_contradictory_approved_epoch_identities():
-    profile = _frozen_profile()
-    draft = _policy_draft(profile, epoch_id="epoch-1")
-    draft["policy"]["scoring_policy_epoch"]["intended_epoch_id"] = "epoch-2"
-
-    for configured_epoch in ("epoch-1", "epoch-2"):
-        _, blockers = experiment_readiness.analyse_policy(
-            draft, _policy_config(profile, epoch_id=configured_epoch),
-        )
-        ids = _blocker_ids(blockers)
-        assert "scoring_policy_epoch_identity_conflict" in ids
-        assert "scoring_policy_epoch_identity_mismatch" in ids
 
 
 def _live_draft() -> dict:

@@ -7,6 +7,23 @@ path must work without the sqlite-saver package installed.
 """
 
 
+def _frozen_task() -> dict:
+    from core.evaluation_contracts import default_task_spec, freeze_task_spec
+
+    return freeze_task_spec(
+        default_task_spec(
+            surface="sqli",
+            fixture_id="unbound-dvwa",
+            protocol_version="unbound",
+            target_url="http://localhost/dvwa",
+            target_method="sqli_union",
+            budget={"visits": 30},
+            security_level="low",
+        ),
+        frozen_at="2026-01-01T00:00:00+00:00",
+    )
+
+
 def test_resume_without_metadata_fails_closed_pre_execution(tmp_path, monkeypatch):
     from evaluation.runner import run_single_engagement
 
@@ -27,6 +44,7 @@ def test_resume_without_metadata_fails_closed_pre_execution(tmp_path, monkeypatc
         checkpoint_dir=str(tmp_path / "empty"),
         experiment_id="nope",
         resume=True,
+        task_spec=_frozen_task(),
     )
     assert missing["status"] == "error"
     assert missing["resumed_from_checkpoint"] is False
@@ -57,6 +75,7 @@ def test_corrupt_metadata_db_fails_closed_pre_execution(tmp_path, monkeypatch):
         checkpoint_dir=str(ckpt_dir),
         experiment_id="corrupt-exp",
         resume=True,
+        task_spec=_frozen_task(),
     )
     assert bad["status"] == "error"
     assert bad["resumed_from_checkpoint"] is False
