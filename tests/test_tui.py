@@ -234,3 +234,14 @@ def test_no_secret_in_screenshot_from_live_state():
             assert "TESIS" in svg
 
     asyncio.run(scenario())
+
+
+def test_safe_target_scope_removes_url_credentials_and_query_secrets():
+    from tesis.live_runtime import safe_target_scope
+
+    assert (
+        safe_target_scope(
+            "http://dvwa-user:dvwa-pass@127.0.0.1:8080/dvwa/login.php?token=secret#step"
+        )
+        == "http://127.0.0.1:8080/dvwa/login.php"
+    )

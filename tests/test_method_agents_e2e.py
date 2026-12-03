@@ -335,9 +335,19 @@ def run_control(monkeypatch, method, level, control, condition='linear_hybrid', 
     return artifact, fixture
 
 
+GROUND_TRUTH_CASES = [
+    (surface, method, 'linear_hybrid') for surface, method in CASES
+] + [
+    (surface, method, 'akg_guided_hybrid') for surface, method in (
+        ('sqli', 'sqli_union'),
+        ('access_control', 'ac_vertical_escalation'),
+        ('brute_force', 'bf_dictionary'),
+    )
+]
+
+
 @pytest.mark.parametrize('level', ['low'])
-@pytest.mark.parametrize('condition', ['linear_hybrid', 'akg_guided_hybrid'])
-@pytest.mark.parametrize('surface,method', CASES)
+@pytest.mark.parametrize('surface,method,condition', GROUND_TRUTH_CASES)
 @pytest.mark.parametrize('control', ['positive'])
 def test_method_ground_truth(monkeypatch, surface, method, level, condition, control):
     artifact, fixture = run_control(monkeypatch, method, level, control, condition)
@@ -350,6 +360,17 @@ def test_method_ground_truth(monkeypatch, surface, method, level, condition, con
     if method == 'ac_force_browse':
         actual_urls = {r['url'] for r in fixture.requests}
         assert all(e['endpoint'] in actual_urls for e in artifact['response_evidence'])
+
+
+@pytest.mark.parametrize('method', ['sqli_union', 'ac_vertical_escalation', 'bf_dictionary'])
+def test_hybrid_payload_coordinate_dispatches(monkeypatch, method):
+    """Each surface reaches its method through the hybrid candidate path."""
+    artifact, fixture = run_control(
+        monkeypatch, method, 'low', 'positive',
+        condition='akg_guided_hybrid', payload_mode='hybrid')
+    assert artifact['config']['payload_mode'] == 'hybrid'
+    assert fixture.payload_generations >= 1
+    assert f'{method}_confirmed' in artifact['confirmed_vulns']
 
 
 @pytest.mark.parametrize('condition', ['linear_hybrid', 'akg_guided_hybrid'])

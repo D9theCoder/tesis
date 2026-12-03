@@ -17,6 +17,7 @@ from core.payload_policy import (
 from core.state import new_default_state
 from foundation.payload_generator import build_payload_candidates, generate_llm_variants
 from foundation.payload_validator import validate_payload_candidates
+from evaluation.runner import _payload_generation_failure
 
 
 def _state(method="sqli_union", mode="llm_mutation_only", *, visit="v1", level="low", **overrides):
@@ -128,3 +129,19 @@ def test_no_execution_seed_makes_no_model_call_and_no_static_fallback(monkeypatc
     opportunity = strict["model_call_requirements"][0]
     assert opportunity["status"] == "not_run" and opportunity["reason"] == "no_supplied_seed"
     assert opportunity["call_id"] is None
+
+def test_payload_failure_dispatch_separates_provider_from_strict() -> None:
+    provider = _payload_generation_failure({"fallback_events": [{
+        "event": "payload_generation.provider_failure", "reason": "llm_error",
+        "method": "sqli_error", "visit_id": "v1", "payload_mode": "hybrid",
+    }]})
+    assert provider is not None and provider["reason"] == "llm_error"
+    strict = _payload_generation_failure({"fallback_events": [{
+        "event": "payload_generation.strict_no_candidate", "reason": "guardrail_refusal",
+        "method": "sqli_error", "visit_id": "v1", "payload_mode": "llm_mutation_only",
+    }]})
+    assert strict is None
+    template = _payload_generation_failure({"fallback_events": [{
+        "event": "payload_generation.template_unavailable", "reason": "template_unavailable",
+        "method": "bf_dictionary", "visit_id": "v1", "payload_mode": "llm_template",
+    }]})

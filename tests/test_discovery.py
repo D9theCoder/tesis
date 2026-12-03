@@ -482,3 +482,14 @@ def test_continuation_changes_source_context_without_reusing_prior_route(monkeyp
     assert tools.discovery_context_id(scoped, 'ac_idor') != tools.discovery_context_id(state, 'ac_idor')
     with pytest.raises(ValueError, match='context unavailable'):
         tools.continuation_action_state(state, {'method': 'ac_idor', 'continuation': {**selection, 'context_sha256': 'stale'}})
+
+
+def test_orchestrator_schema_and_validation_reject_out_of_scope_method():
+    state = state_for('sqli_union')
+    state['task_spec'] = {'scope': {'methods': ['sqli_union']}}
+    schema = tools.discovery_action_schema(state)
+    assert schema['properties']['method']['enum'] == ['sqli_union']
+    payload = {'action': 'select', 'tool': 'method', 'method': 'bf_spray',
+               'context_id': 'context:unrelated', 'reason_code': 'select-method'}
+    with pytest.raises(ValueError, match='outside the declared task scope'):
+        tools.validate_discovery_action(state, payload)

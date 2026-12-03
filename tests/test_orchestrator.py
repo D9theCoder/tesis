@@ -192,3 +192,24 @@ def test_budget_expiring_during_model_call_stops_before_tool_dispatch(monkeypatc
     assert not result.get('discovery_request')
     assert result['discovery_results'][0]['request_executed'] is False
     assert result['discovery_results'][0]['requested_action'] == decision
+
+
+def test_route_from_orchestrator_unknown_agent_defaults_to_scorer():
+    from core.graph_builder import route_from_orchestrator
+
+    assert route_from_orchestrator({'next_agent': 'not_a_real_node'}) == 'scorer'
+
+
+def test_payload_validator_does_not_route_rejected_candidate_to_method_agent():
+    from core.graph_builder import route_from_payload_validator
+
+    state = {
+        'selected_method': 'ac_force_browse',
+        'payload_candidates': {'ac_force_browse': [{'candidate_id': 'blocked-candidate'}]},
+        'payload_validation_results': {'ac_force_browse': [{
+            'candidate_id': 'blocked-candidate',
+            'valid': False,
+            'reason': 'out_of_scope_target',
+        }]},
+    }
+    assert route_from_payload_validator(state) == 'chaining_router'

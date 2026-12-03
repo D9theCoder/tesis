@@ -7,7 +7,7 @@ import pytest
 from evaluation.research_metrics import build_resource_report, compute_run_metrics, _captured_physical_totals
 from evaluation.research_diagnostics import resource_rollup, build_diagnostics
 from evaluation.telemetry import resource_accounting, snapshot_resources
-from llm.cache_metrics import provider_usage_quantities
+from llm.cache_metrics import cache_performance_summary, provider_usage_quantities
 
 
 def schedule(currency='USD', basis='api_equivalent_estimate'):
@@ -282,3 +282,10 @@ def test_invalid_task_cannot_supply_cost_success_denominator_but_spending_is_ret
     assert costs['total'] == pytest.approx(.000960)
     assert costs['cost_per_outcome_success']['value'] is None
     assert costs['cost_per_outcome_success']['successes'] == 0
+
+
+def test_no_call_cache_rate_is_null_not_zero():
+    summary = cache_performance_summary([])
+    assert summary["response_cache_hit_rate"] is None
+    assert summary["response_cache_hit_rate_status"] == "no_calls"
+    assert summary["response_cache_hit_rate_denominator"] == 0
