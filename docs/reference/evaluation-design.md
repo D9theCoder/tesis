@@ -1,6 +1,6 @@
 # Prerequisite and evaluation design
 
-Status: **Implemented; unit and offline E2E validation recorded. A separately authorized DeepSeek live comparison is recorded; study adoption remains unexecuted.**
+Status: **Implemented; unit and offline E2E validation recorded. Separately authorized DeepSeek live comparisons, a fresh 54-coordinate execution and a template-payload ablation are recorded; the original held freeze remains gated.**
 Date: 2026-11-09 (Asia/Jakarta)
 
 This reference describes the authorized task-evaluation approach implemented in
@@ -12,8 +12,19 @@ The [completion review](../completed/prerequisite-evaluation-revamp/COMPLETION_R
 separates the original unit acceptance, later live comparison and runtime
 goal-stop repair. [Workflow adoption](../completed/PREREQUISITE_WORKFLOW_ADOPTION_2026-11-09.md)
 records fresh AC-medium live verification after the IDOR readiness and freeze
-receipt corrections. The DeepSeek-only 54-coordinate study input freeze remains
-gated by owner choice; earlier live epochs do not validate later changed source.
+receipt corrections. A later fresh AC-high update-path epoch ran Linear and AKG
+three times each; all six cells verified the update effect and restoration. A
+fresh prospective 54-coordinate execution then used that update contract for the
+full grid. All 54 planned cells completed successfully; both conditions were
+27/27, so the binary endpoints are saturated. The canonical paired analysis
+refused (`exact_paired_analysis_requires_declared_pair_independence`) because
+fixture-level restoration and matched-trial independence remain unattested; the
+execution is a descriptive census, not a condition effect. A separate
+`llm_template` ablation completed the same grid with 41/54 outcome 1; all 13 task
+failures followed native structured output truncation. It is a payload-mode
+ablation, not the primary hybrid study, and is not pooled with it. The original
+held 54-coordinate freeze remains unchanged and gated; earlier live epochs do
+not validate later changed source.
 
 The implementation plans are:
 
@@ -86,6 +97,21 @@ Retain approved tools, runtime candidate ordering, static AKG relationships,
 validation, containment, independent outcome/permission/session/dependency proof,
 candidate provenance, source/epoch integrity and historical read-only display.
 Static-origin framework success is distinct from model-generated contribution.
+
+## Access Control update evidence
+
+At the deployed DVWA high level the protected user-manager page and its read API
+deny a non-admin session, while the documented `change_user_details.php` handler
+still accepts a bounded update. The permission protocol may therefore declare an
+`update` action alongside `read`, naming the exact protected object IDs. A
+verified update finding requires the matched non-admin page/read denials, a
+non-admin update through the declared handler, observation of the changed record
+through a separate configured-admin session, and an independently re-read
+restoration of the original values. The oracle performs its own bounded update
+and restoration during collection; a missing effect or restoration leaves the
+candidate pending. Updates are never attempted for an object outside the
+protocol's protected set. This is evidence for the documented single weakness,
+not a general target-write permission.
 
 ## Comparison and evidence boundaries
 

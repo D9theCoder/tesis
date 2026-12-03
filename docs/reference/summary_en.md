@@ -119,6 +119,20 @@ and returns supported, rejected or unresolved. It cannot supply missing proof,
 rewrite a criterion or favor a reference-ranked method. Source hashes, task/
 policy/fixture/epoch bindings and chronology govern saved review acceptance.
 
+### Access Control update evidence
+
+At the deployed DVWA high level the protected user-manager page and its read API
+deny a non-admin session, while the documented `change_user_details.php` handler
+still accepts a bounded update. A permission protocol may therefore declare an
+`update` action alongside `read`, naming the exact protected object identifiers.
+A verified update finding requires the matched non-admin page and read denials,
+one non-admin update through the declared handler, observation of the changed
+record through a separate configured-admin session, and an independently re-read
+restoration of the original values. The oracle replays its own bounded update and
+restoration during collection; a missing effect or restoration leaves the
+candidate pending. No update is attempted outside the protocol's protected set.
+This proves the documented single weakness, not a general target-write permission.
+
 ## 8. Task-specific chain result
 
 Chain mode is none, optional or required. Applicable tasks declare destination
@@ -194,11 +208,13 @@ missing endpoints do not shrink the family. Non-significance does not prove equa
 Use the existing immutable execution writer and source-bound catalog. Preserve:
 
 - Run/execution/coordinate/repeat, condition, target method and payload identity.
-- Frozen `task_spec`, fixture/private-reference/policy/source/plan hashes and chronology.
+- Frozen `task_spec`, fixture/private-reference/policy/source/plan hashes, fixture
+  census/restoration evidence and chronology.
 - One `task_result`: validity, outcome, attribution, qualified result, successful
   path, evidence references, chain, finding claims and provenance.
 - Candidate proposal/validation/lifecycle/provenance, generic `candidate_evidence`
-  links, visits, actual responses/timing/resources and verifier decisions.
+  links, visits, actual responses/timing/resources and verifier decisions,
+  including any bounded-update effect and independent restoration attestation.
 - Approved discovery actions/results, facts/context identities, consumed source
   material, chain history/dependency controls and quarantine records.
 - Guardrail/schema/JSON/fallback/provider/containment events and call/attempt receipts.
