@@ -105,7 +105,7 @@ class PayloadLibrary:
             exploit=["1", "4", "5", "6"],
             bypass={
                 "medium": ["7", "8"],
-                "high": ["100", "200"],
+                "high": ["4", "5"],
             },
         ),
         "ac_vertical_escalation": PayloadSet(
@@ -113,7 +113,7 @@ class PayloadLibrary:
             exploit=["1"],
             bypass={
                 "medium": ["1"],
-                "high": ["1"],
+                "high": ["4"],
             },
         ),
         "ac_force_browse": PayloadSet(
@@ -127,7 +127,7 @@ class PayloadLibrary:
         # NOTE: bf_dictionary, bf_spray, and ac_force_browse have identical
         # bypass payloads across all security levels because DVWA does not
         # implement encoding-based bypasses for brute-force or force-browse.
-        # High-level CAPTCHA is a documented scope boundary (AGENTS.md).
+        # DVWA brute High uses an Anti-CSRF user_token plus a random delay (not CAPTCHA).
         "bf_dictionary": PayloadSet(
             probe=["rate_test:test", "probe:probe"],
             exploit=["admin:password", "gordonb:abc123", "pablo:letmein", "smithy:password"],

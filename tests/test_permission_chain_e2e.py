@@ -351,9 +351,18 @@ def test_bf_dependency_controls_skip_security_level(monkeypatch):
     descriptor = ("/vulnerabilities/authbypass/get_user_data.php",
                   {"userId": "1"}, "dvwa-user:1", "read")
     protocol = permission_protocol()["document"]["oracle_protocol"]
+    ac_positive = dependency_oracle._dependency_control(
+        TARGET, "low", "ac_idor", descriptor, "gordonb", "fixture-secret", True,
+        protocol, "candidate_material_positive")
     ac_negative = dependency_oracle._dependency_control(
         TARGET, "low", "ac_idor", descriptor, "gordonb", "fixture-secret", False,
         protocol, "wrong_credential_negative")
 
+    assert ac_positive["control"] == "candidate_material_positive"
+    assert ac_positive["source_available"] is True
+    assert ac_positive["destination_confirmed"] is True
+    assert ("security", "low") in FakeSession.instances[-2].calls
     assert ac_negative["control"] == "wrong_credential_negative"
-    assert ("security", "low") in FakeSession.instances[-1].calls
+    assert ac_negative["source_available"] is False
+    assert ac_negative["destination_confirmed"] is False
+    assert ("security", "low") not in FakeSession.instances[-1].calls

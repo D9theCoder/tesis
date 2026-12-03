@@ -92,7 +92,7 @@ def _dependency_control(target: str, level: str, method: str, descriptor: tuple 
             stage = "login"
             login_valid = session.login(username, "tesis-oracle-invalid-credential")
             principal = username if login_valid else "anonymous"
-            if not identity_only:
+            if not identity_only and login_valid:
                 stage = "security_level"
                 session.set_security_level(level)
         if identity_only:

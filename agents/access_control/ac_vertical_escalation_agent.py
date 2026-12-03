@@ -25,7 +25,12 @@ from agents.state_utils import (
 from foundation.control_catalog import quarantine_update
 from core.state import ExploitationState, MODULE_TO_KG_NODE
 from foundation.session_manager import DVWASession, session_fingerprint
-from foundation.verifier import Verifier
+from foundation.verifier import (
+    CHANGE_USER_DETAILS_PATH,
+    SYNTHETIC_NONADMIN_USERS,
+    Verifier,
+    execute_self_reverting_user_details_check,
+)
 from agents.access_control.session import open_access_control_session, permission_evidence_fields, user_object_id
 
 logger = logging.getLogger(__name__)
@@ -98,7 +103,10 @@ def _probe_preconditions(
 
 @http_accounted(phase="method", role="candidate", method=AGENT_ID)
 def _attempt_exploit(
-    session: DVWASession, payloads: list[str], already_tried: set[str]
+    session: DVWASession,
+    payloads: list[str],
+    already_tried: set[str],
+    security_level: str = "low",
 ) -> tuple[int, list[str], list[str], list[dict]]:
     """Confirm vertical escalation. Returns (score, tried, confirmed_vulns, events)."""
     tried: list[str] = []
@@ -113,8 +121,24 @@ def _attempt_exploit(
         candidate_id = getattr(payload, "candidate_id", None)
         tried.append(payload)
         try:
-            # Attempt to access admin user data
             test_id = str(payload).strip()
+            if security_level == "high" and test_id in SYNTHETIC_NONADMIN_USERS:
+                resp, write_ok, revert_ok = execute_self_reverting_user_details_check(session, test_id)
+                events.append(exploit_event(AGENT_ID, f"userId={test_id}", resp.status_code, write_ok,
+                    endpoint=CHANGE_USER_DETAILS_PATH, response=resp, candidate_id=candidate_id))
+                events[-1]["payload"].update(permission_evidence_fields(session, session._principal_id,
+                    session._initial_session_fingerprint, object_id=user_object_id(test_id),
+                    action="write",
+                    consumed_source_evidence_id=getattr(session, "_consumed_source_evidence_id", None)))
+                events[-1]["payload"]["reverted"] = revert_ok
+                if write_ok:
+                    events[-1]["payload"].update(signal_detected=True, verified_grade=3,
+                        verification_reason="verified_permission_candidate")
+                    score = max(score, 3)
+                    confirmed.append(MODULE_TO_KG_NODE[AGENT_ID])
+                    break
+                continue
+            # Attempt to access admin user data
             resp = session.get(MODULE_PATH, params={"userId": test_id})
             try:
                 decoded = json.loads(resp.text)
@@ -229,7 +253,7 @@ def ac_vertical_escalation_agent(state: ExploitationState) -> dict[str, Any]:
             state, AGENT_ID, state.get("selected_visit_id"))
 
         exploit_score, tried, confirmed, exploit_events = _attempt_exploit(
-            session, all_exploit, exploit_done
+            session, all_exploit, exploit_done, security_level=security_level
         )
         all_tried.extend(tried)
         telemetry_events.extend(exploit_events)

@@ -272,6 +272,84 @@ def build_score_report(state: dict) -> ScorerReport:
     return ScorerReport(module_scores=module_scores, summary=summary)
 
 
+def _resolve_coverage_selected_method(
+    state: dict,
+    fallback: str | None,
+) -> tuple[str | None, str | None]:
+    """Preserve the primary or best verified surface method after coverage runs.
+
+    Under ``stop_policy == "coverage"`` without an explicit ``target_method``,
+    the workflow continues visiting additional same-surface methods until the
+    coverage target is reached, which would otherwise leave ``selected_method``
+    pointing at the last coverage-tail method rather than the verified or
+    chain-participating method.
+    """
+    current_visit = state.get("selected_visit_id")
+    if state.get("target_method") or state.get("stop_policy") != "coverage":
+        return fallback, current_visit
+    surface = state.get("current_surface")
+    surface_methods = list(METHODS_BY_SURFACE.get(surface, []))
+    attempted_surface = [
+        method for method in dict.fromkeys(state.get("attempted_agents", []))
+        if method in surface_methods
+    ]
+    if len(attempted_surface) <= 1:
+        return fallback, current_visit
+
+    completed_chain_sources: set[str] = set()
+    evidence_by_id = {
+        row.get("evidence_id"): row
+        for row in state.get("response_evidence", [])
+        if isinstance(row, dict) and row.get("evidence_id")
+    }
+    verifier_by_id = {
+        row.get("verifier_id"): row
+        for row in state.get("verifier_history", [])
+        if isinstance(row, dict) and row.get("verifier_id")
+    }
+    for route in state.get("chain_history", []):
+        if not isinstance(route, dict) or route.get("status") != "completed":
+            continue
+        for evidence_id in route.get("source_evidence_ids", []) or []:
+            agent_id = (evidence_by_id.get(evidence_id) or {}).get("agent_id")
+            if agent_id:
+                completed_chain_sources.add(str(agent_id))
+        for verifier_id in route.get("source_verifier_ids", []) or []:
+            agent_id = (verifier_by_id.get(verifier_id) or {}).get("agent_id")
+            if agent_id:
+                completed_chain_sources.add(str(agent_id))
+
+    def _rank(item: tuple[int, str]) -> tuple[int, int, int, int, int, int]:
+        order, method = item
+        exploit = int(state.get("exploitation_scores", {}).get(method, 0) or 0)
+        payload = best_payload_score(state, method)
+        method_score = int(state.get("method_scores", {}).get(method, 0) or 0)
+        return (
+            1 if method in completed_chain_sources else 0,
+            1 if exploit >= 3 else 0,
+            exploit,
+            payload,
+            method_score,
+            -order,
+        )
+
+    _, best_method = max(enumerate(attempted_surface), key=_rank)
+    if best_method == fallback:
+        return fallback, current_visit
+
+    best_visit = None
+    for row in reversed(state.get("verifier_history", [])):
+        if isinstance(row, dict) and row.get("agent_id") == best_method and row.get("visit_id"):
+            best_visit = row["visit_id"]
+            break
+    if best_visit is None:
+        for row in reversed(state.get("scoring_decisions", [])):
+            if isinstance(row, dict) and row.get("method") == best_method and row.get("visit_id"):
+                best_visit = row["visit_id"]
+                break
+    return best_method, best_visit or current_visit
+
+
 def scorer(state: dict) -> dict:
     """Executes the scoring stage of the LangGraph workflow.
 
@@ -363,7 +441,9 @@ def scorer(state: dict) -> dict:
 
     decision = state.get("verifier_decision")
     last_executed_method = decision.get("agent_id") if isinstance(decision, dict) else None
-    selected_method = state.get("selected_method") or last_executed_method
+    selected_method, selected_visit_id = _resolve_coverage_selected_method(
+        state, state.get("selected_method") or last_executed_method
+    )
     summary["selected_method"] = selected_method
     output_scores = dict(state.get("output_scores", {}))
     composite_scores = dict(state.get("composite_scores", {}))
@@ -372,7 +452,7 @@ def scorer(state: dict) -> dict:
         current_output, reason, refs = output_grade(state, method)
         output_score = min(output_scores.get(method, current_output), current_output)
         output_scores[method] = output_score
-        receipt_state = {**state, "selected_visit_id": state.get("selected_visit_id") if method == selected_method else None}
+        receipt_state = {**state, "selected_visit_id": selected_visit_id if method == selected_method else None}
         receipts.append(score_decision(receipt_state, "Soutput", method, output_score, reason,
             aggregation="minimum_within_method_and_run_scope", evidence_refs=refs, current_grade=current_output))
         candidate_ids = {
@@ -426,6 +506,7 @@ def scorer(state: dict) -> dict:
     return {
         **status_fields,
         "selected_method": selected_method,
+        "selected_visit_id": selected_visit_id,
         "scores": normalized_scores,
         "next_agent": END,
         "task_result": task_result,

@@ -369,6 +369,7 @@ class DVWASession:
         path: str,
         data: dict | None = None,
         files: dict | None = None,
+        json: Any | None = None,
     ) -> RequestResult:
         """Send an authenticated POST request (delegates to ``self.http``).
 
@@ -376,6 +377,7 @@ class DVWASession:
             path: Relative URL path.
             data: Form data payload.
             files: Multipart file upload payload.
+            json: JSON body payload.
 
         Returns:
             ``RequestResult`` from the underlying HTTP client.
@@ -385,6 +387,8 @@ class DVWASession:
             kwargs["data"] = data
         if files:
             kwargs["files"] = files
+        if json is not None:
+            kwargs["json"] = json
         return self.http.post(path, **kwargs)
 
     # ── Context manager ──────────────────────────────────────────

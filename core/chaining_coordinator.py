@@ -719,7 +719,10 @@ def chaining_router_node(state: dict) -> dict:
         for row in state.get("chain_history", []) if row.get("status") == "infeasible"}
     rejected = [row for row in rejected if (row["source"], row["target"], row["target_agent"], row["reason"]) not in existing]
     from core.scoring_contracts import is_thesis_rubric
-    if is_thesis_rubric(state.get('scoring_rubric_version'), allow_historical=True):
+    if (
+        state.get("experiment_condition") != "linear_hybrid"
+        and is_thesis_rubric(state.get('scoring_rubric_version'), allow_historical=True)
+    ):
         from evaluation.scoring_evidence import weak_opportunity_update
         updates.update(weak_opportunity_update(state))
     decision = state.get("verifier_decision") or {}

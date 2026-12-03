@@ -23,13 +23,17 @@ from foundation.session_manager import (
 )
 from foundation.http_client import http_accounted
 from foundation.verifier import (
+    CHANGE_USER_DETAILS_PATH,
     PERMISSION_CONTROL_SEMANTICS,
+    SYNTHETIC_NONADMIN_USERS,
+    execute_self_reverting_user_details_check,
     fixture_attestation_valid,
     permission_candidate_outcome_problem,
     permission_control_outcome,
     permission_control_outcome_problem,
     permission_same_origin,
     permission_url_is_login,
+    verify_change_user_details_denial,
 )
 
 
@@ -92,6 +96,24 @@ def _request_descriptor(target: str, row: dict, protocol: dict) -> tuple[str, di
     method = row.get("agent_id")
     if method in _USER_METHODS:
         match = re.fullmatch(r"userId\s*=\s*(\d+)", str(row.get("payload") or ""), re.I)
+        if relative_path == CHANGE_USER_DETAILS_PATH:
+            allowed_write_ids = protocol.get("protected_write_user_ids")
+            if allowed_write_ids is not None:
+                if not isinstance(allowed_write_ids, list) or not all(
+                    isinstance(value, str) and value in SYNTHETIC_NONADMIN_USERS
+                    for value in allowed_write_ids
+                ):
+                    return None
+                write_ids = set(allowed_write_ids)
+            else:
+                write_ids = set(SYNTHETIC_NONADMIN_USERS)
+            if parsed_endpoint.query or not match or match.group(1) not in write_ids:
+                return None
+            protected_id = match.group(1)
+            object_id = f"dvwa-user:{protected_id}"
+            if row.get("object_id") != object_id or row.get("action") != "write":
+                return None
+            return relative_path, {"userId": protected_id}, object_id, "write"
         expected_path = "/vulnerabilities/authbypass/get_user_data.php"
         protected_ids = protocol.get("protected_user_ids", [str(protocol.get("protected_user_id", "1"))])
         if (not isinstance(protected_ids, list) or not all(isinstance(value, str) and value.isdecimal() for value in protected_ids)
@@ -141,16 +163,25 @@ def _resource_visible(method: str, path: str, params: dict, response, protocol: 
 
 
 def _request(session, method: str, descriptor: tuple[str, dict, str, str], protocol: dict):
-    path, params, _, _ = descriptor
+    path, params, _, action = descriptor
+    if action == "write" and path == CHANGE_USER_DETAILS_PATH:
+        response, write_ok, _revert_ok = execute_self_reverting_user_details_check(
+            session, str(params.get("userId", ""))
+        )
+        return response, write_ok
     response = session.get(path, params=params) if params else session.get(path)
     return response, _resource_visible(method, path, params, response, protocol)
 
 
 def _denial_observed(method: str, response) -> bool:
-    """Recognize the fixture's explicit read-API denial, never absent markers."""
+    """Recognize the fixture's explicit API denial, never absent markers."""
     if method == "ac_force_browse" and response.status_code == 403:
         return str(response.text).strip().lower() in {"unauthorised", "unauthorized"}
-    if method not in _USER_METHODS or response.status_code != 200:
+    if method not in _USER_METHODS:
+        return False
+    if verify_change_user_details_denial(response):
+        return True
+    if response.status_code != 200:
         return False
     try:
         body = json.loads(response.text)

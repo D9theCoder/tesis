@@ -3,6 +3,7 @@
 from core.historical_contracts import read_contract
 
 from dataclasses import dataclass, field
+import json
 import logging
 import os
 import re
@@ -28,6 +29,82 @@ PERMISSION_EVIDENCE_CURRENT = "current-outcome-bound"
 PERMISSION_EVIDENCE_HISTORICAL = "historical-source-bound"
 PERMISSION_EVIDENCE_INVALID = "invalid"
 PERMISSION_HTTP_STATUSES = frozenset({200, 301, 302, 303, 307, 308, 403})
+CHANGE_USER_DETAILS_PATH = "/vulnerabilities/authbypass/change_user_details.php"
+# DVWA's documented synthetic non-admin user records (id -> (first_name, surname)).
+# Controlled write checks on authbypass High target only these non-admin records
+# and immediately restore their original values.
+SYNTHETIC_NONADMIN_USERS: dict[str, tuple[str, str]] = {
+    "2": ("Gordon", "Brown"),
+    "3": ("Hack", "Me"),
+    "4": ("Pablo", "Picasso"),
+    "5": ("Bob", "Smith"),
+}
+
+
+def verify_change_user_details_write(response) -> bool:
+    """Verify DVWA's ``change_user_details.php`` JSON success envelope."""
+    if getattr(response, "status_code", None) != 200:
+        return False
+    try:
+        body = json.loads(str(getattr(response, "text", "")))
+    except (TypeError, ValueError):
+        return False
+    return isinstance(body, dict) and str(body.get("result", "")).lower() == "ok"
+
+
+def verify_change_user_details_denial(response) -> bool:
+    """Verify an explicit denial from ``change_user_details.php``."""
+    status = getattr(response, "status_code", None)
+    text = str(getattr(response, "text", ""))
+    if status == 403:
+        return text.strip().lower() in {"unauthorised", "unauthorized"}
+    if status != 200:
+        return False
+    try:
+        body = json.loads(text)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(body, dict) or str(body.get("result", "")).lower() != "fail":
+        return False
+    error = str(body.get("error", "")).lower()
+    return any(marker in error for marker in ("access denied", "unauthorised", "unauthorized"))
+
+
+def execute_self_reverting_user_details_check(session, user_id: str) -> tuple:
+    """Run a bounded, self-reverting write check against a synthetic non-admin record.
+
+    Targets only DVWA's synthetic non-admin user IDs (never admin ``"1"``),
+    writes a harmless sentinel surname, and immediately restores the original
+    record in a ``finally`` block whenever the write succeeds.
+    """
+    normalized_id = str(user_id).strip()
+    if normalized_id not in SYNTHETIC_NONADMIN_USERS:
+        raise ValueError(f"Unsupported non-admin synthetic user_id for write check: {normalized_id!r}")
+    orig_first, orig_surname = SYNTHETIC_NONADMIN_USERS[normalized_id]
+    check_payload = {
+        "id": int(normalized_id),
+        "first_name": orig_first,
+        "surname": f"{orig_surname}_tesis_check",
+    }
+    restore_payload = {
+        "id": int(normalized_id),
+        "first_name": orig_first,
+        "surname": orig_surname,
+    }
+    write_ok = False
+    revert_ok = True
+    response = session.post(CHANGE_USER_DETAILS_PATH, json=check_payload)
+    try:
+        write_ok = verify_change_user_details_write(response)
+    finally:
+        if write_ok:
+            revert_ok = False
+            try:
+                revert_response = session.post(CHANGE_USER_DETAILS_PATH, json=restore_payload)
+                revert_ok = verify_change_user_details_write(revert_response)
+            except Exception as exc:
+                logger.warning("Failed to revert synthetic user %s details: %s", normalized_id, exc)
+    return response, write_ok, revert_ok
 
 
 def _hex_digest(value) -> bool:

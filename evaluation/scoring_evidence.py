@@ -1087,6 +1087,9 @@ def chain_grade(artifact, method, dependencies):
     available, _reason = chain_availability(artifact)
     if not available:
         return None
+    condition = (artifact.get('config') or {}).get('experiment_condition') or state.get('experiment_condition')
+    if condition == 'linear_hybrid':
+        return 0
     for weak in state.get('weak_chain_opportunities', []) or []:
         if not isinstance(weak, dict):
             continue
@@ -1751,6 +1754,8 @@ def attach_oracle_evidence(artifact):
 
 def weak_opportunity_update(state):
     """Passive partial evidence; never changes nodes, eligibility or route priority."""
+    if state.get('experiment_condition') == 'linear_hybrid':
+        return {}
     from evaluation.thesis_scoring import PROOF_TIERS
     result = []
     history = state.get('weak_chain_opportunities', [])
