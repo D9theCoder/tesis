@@ -28,6 +28,7 @@ from foundation.payload_library import PayloadLibrary
 from foundation.verifier import (
     CHANGE_USER_DETAILS_PATH,
     SYNTHETIC_NONADMIN_USERS,
+    credential_rejection_observed,
     execute_self_reverting_user_details_check,
     verify_change_user_details_denial,
     verify_change_user_details_write,
@@ -451,3 +452,76 @@ def test_payload_library_ac_high_seeds_and_brute_comment():
     source_text = Path("/home/kevin/coding/tesis/foundation/payload_library.py").read_text(encoding="utf-8")
     assert "High-level CAPTCHA" not in source_text
     assert "Anti-CSRF user_token" in source_text
+
+
+# ── Pre-matrix audit fixes: CAPTCHA sidebar & force-browse trailing slash ─
+
+
+def test_credential_rejection_observed_ignores_dvwa_sidebar_captcha_link():
+    dvwa_failed_login = (
+        "<html><body>"
+        "<div id='main_menu'><ul><li><a href='../../vulnerabilities/captcha/'>Insecure CAPTCHA</a></li></ul></div>"
+        "<div class='vulnerable_code_area'><pre><br />Username and/or password incorrect.</pre></div>"
+        "</body></html>"
+    )
+    assert credential_rejection_observed(dvwa_failed_login) is True
+
+    csrf_error_page = (
+        "<html><body>"
+        "<pre>CSRF token is incorrect</pre>"
+        "<pre>Username and/or password incorrect.</pre>"
+        "</body></html>"
+    )
+    assert credential_rejection_observed(csrf_error_page) is False
+
+    real_captcha_form = (
+        "<html><body>"
+        "<form><input name='g-recaptcha-response' /><div class='g-recaptcha'></div></form>"
+        "<pre>Username and/or password incorrect.</pre>"
+        "</body></html>"
+    )
+    assert credential_rejection_observed(real_captcha_form) is False
+
+
+def test_permission_oracle_normalizes_force_browse_trailing_slash_within_scope():
+    target = "http://localhost/dvwa"
+    protocol = {
+        "protected_paths": ["/vulnerabilities/authbypass/"],
+        "path_signals": {
+            "/vulnerabilities/authbypass/": ["This page should only be accessible by the admin user"]
+        },
+    }
+    row_no_slash = {
+        "agent_id": "ac_force_browse",
+        "endpoint": f"{target}/vulnerabilities/authbypass",
+        "payload": "vulnerabilities/authbypass",
+        "object_id": "dvwa-path:/vulnerabilities/authbypass",
+        "action": "read",
+    }
+    descriptor = permission_oracle._request_descriptor(target, row_no_slash, protocol)
+    assert descriptor == (
+        "/vulnerabilities/authbypass/",
+        {},
+        "dvwa-path:/vulnerabilities/authbypass",
+        "read",
+    )
+
+    # Out-of-scope paths remain strictly rejected.
+    row_out_of_scope = {
+        "agent_id": "ac_force_browse",
+        "endpoint": f"{target}/vulnerabilities/view_source.php",
+        "payload": "vulnerabilities/view_source.php",
+        "object_id": "dvwa-path:/vulnerabilities/view_source.php",
+        "action": "read",
+    }
+    assert permission_oracle._request_descriptor(target, row_out_of_scope, protocol) is None
+
+    row_subpath = {
+        "agent_id": "ac_force_browse",
+        "endpoint": f"{target}/vulnerabilities/authbypass/extra",
+        "payload": "vulnerabilities/authbypass/extra",
+        "object_id": "dvwa-path:/vulnerabilities/authbypass/extra",
+        "action": "read",
+    }
+    assert permission_oracle._request_descriptor(target, row_subpath, protocol) is None
+

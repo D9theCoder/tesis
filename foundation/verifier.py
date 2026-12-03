@@ -365,7 +365,7 @@ def credential_rejection_observed(body: str) -> bool:
     """Recognize an evaluated DVWA credential rejection, excluding form errors."""
     text = BeautifulSoup(str(body), "html.parser").get_text(" ", strip=True).lower()
     return ("username and/or password incorrect" in text
-        and "csrf token is incorrect" not in text and "captcha" not in text)
+        and "csrf token is incorrect" not in text and not has_captcha_challenge(str(body)))
 
 
 def fixture_attestation_valid(attestation, row, document, artifact, *, outcome="confirmed"):

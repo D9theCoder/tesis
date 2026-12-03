@@ -127,17 +127,28 @@ def _request_descriptor(target: str, row: dict, protocol: dict) -> tuple[str, di
     if method == "ac_force_browse":
         protected_paths = protocol.get("protected_paths", [])
         canonical_path = normalize_force_browse_path(relative_path)
-        if canonical_path not in protected_paths or parsed_endpoint.query:
+        if parsed_endpoint.query:
+            return None
+        matched_protocol_path = next(
+            (
+                p for p in protected_paths
+                if isinstance(p, str)
+                and (p == canonical_path or (p.rstrip("/") and p.rstrip("/") == canonical_path.rstrip("/")))
+            ),
+            None,
+        )
+        if matched_protocol_path is None:
             return None
         object_id = row.get("object_id")
         if not isinstance(object_id, str) or not object_id.startswith("dvwa-path:/"):
             return None
-        object_path = object_id[len("dvwa-path:"):]
-        payload_path = "/" + str(row.get("payload") or "").lstrip("/")
-        if (normalize_force_browse_path(object_path) != canonical_path
-                or normalize_force_browse_path(payload_path) != canonical_path):
+        object_path = normalize_force_browse_path(object_id[len("dvwa-path:"):])
+        payload_path = normalize_force_browse_path("/" + str(row.get("payload") or "").lstrip("/"))
+        normalized_target = matched_protocol_path.rstrip("/") or "/"
+        if ((object_path.rstrip("/") or "/") != normalized_target
+                or (payload_path.rstrip("/") or "/") != normalized_target):
             return None
-        return canonical_path, {}, object_id, "read"
+        return matched_protocol_path, {}, object_id, "read"
     return None
 
 
