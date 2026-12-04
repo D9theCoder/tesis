@@ -1,0 +1,89 @@
+{
+  "blocks": {
+    "selection": {
+      "target_method": null,
+      "unit": "model_generated_method_choice_and_bounded_adaptation"
+    }
+  },
+  "design": {
+    "comparison": "combined workflow effect of linear_hybrid versus akg_guided_hybrid",
+    "condition_contrast_family": {
+      "contrast": "linear_hybrid vs akg_guided_hybrid",
+      "declaration_source": "frozen research_config hashed into the plan before selection",
+      "family_size": 6,
+      "missing_outcome_policy": "A missing or untestable outcome keeps its null value and does not reduce the declared six-outcome family. Available p-values remain adjusted against family size six; an unavailable hypothesis can never receive adjusted significance. If the frozen analysis cannot represent the full six-hypothesis family for a row, that row is reported unsupported rather than silently re-adjusting over fewer outcomes.",
+      "multiplicity": "Holm-Bonferroni across the six outcomes within each model x surface x level condition-contrast row",
+      "outcomes": [
+        "Smethod",
+        "Spayload",
+        "Sexploit",
+        "Schain",
+        "Soutput",
+        "Srun"
+      ],
+      "stratum": "model x surface x level",
+      "supplementary_families": [
+        {
+          "name": "paired_wilcoxon",
+          "policy": "reported separately and never substitutes for the primary family",
+          "role": "supplementary"
+        },
+        {
+          "name": "bootstrap_interval",
+          "policy": "uncertainty diagnostic outside the primary multiplicity family",
+          "role": "supplementary"
+        }
+      ]
+    },
+    "estimand": "within-model x surface x level condition contrast, linear_hybrid minus akg_guided_hybrid, on the six declared outcomes",
+    "exclusions": "planned, missing, failed, incomplete, unassessable, pending-review and fallback runs stay counted with reasons and are never replaced by zero",
+    "expected_coordinates": 180,
+    "exploratory_test": "two-sided Mann-Whitney U with average ranks, tie-corrected variance, continuity correction and signed rank-biserial effect",
+    "independence": "repeats are dependent; dependence is reported, not corrected away; Mann-Whitney remains exploratory",
+    "missing_outcome_policy": "A missing or untestable outcome keeps its null value and does not reduce the declared six-outcome family. Available p-values remain adjusted against family size six; an unavailable hypothesis can never receive adjusted significance. If the frozen analysis cannot represent the full six-hypothesis family for a row, that row is reported unsupported rather than silently re-adjusting over fewer outcomes.",
+    "multiple_comparisons": "Holm-Bonferroni across the six outcomes within each model x surface x level condition-contrast row",
+    "paired_analysis": "declared supplementary matched-pair analysis only",
+    "pairing": "same block, model/profile, surface, level, target_method, payload_mode, repeat_index, fixture_id, protocol_version, policy epoch, rubric, scoring-rule hash, metrics epoch and grader mode",
+    "pairing_excludes": "repeat identity is a pairing axis and is never a compatibility boundary; repeats share fixture, models and evaluator and are not independent samples",
+    "pooling": "no pooling across block, condition, model, surface, level, fixture, protocol, policy epoch or scoring-rule hash",
+    "scope_decision": "Full declared two-model, two-condition, three-surface, three-level, five-repeat design (180 coordinates); no reduced model set and no forced target method."
+  },
+  "epoch_id": "camera-ready-hybrid-n5-2026-12-04",
+  "fixture_restoration": [
+    "/home/kevin/coding/tesis/results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/fixture-restoration-low.json",
+    "/home/kevin/coding/tesis/results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/fixture-restoration-medium.json",
+    "/home/kevin/coding/tesis/results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/fixture-restoration-high.json"
+  ],
+  "frozen_inputs_required": [
+    "scoring_profile",
+    "scoring_oracles",
+    "scoring_policy_epoch",
+    "token_price_schedule",
+    "fixture_id",
+    "protocol_version",
+    "candidate_budget"
+  ],
+  "levels": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "output_root": "results/runs/camera-ready-hybrid-n5-2026-12-04",
+  "payload_mode": "hybrid",
+  "primary_conditions": [
+    "linear_hybrid",
+    "akg_guided_hybrid"
+  ],
+  "repeats": 5,
+  "research_config_version": "study-config",
+  "scoring": {
+    "final_source": "thesis_score_receipt only",
+    "rubric_version": "thesis-scoring",
+    "runtime_provisional": "runtime-scoring"
+  },
+  "surfaces": [
+    "sqli",
+    "access_control",
+    "brute_force"
+  ]
+}

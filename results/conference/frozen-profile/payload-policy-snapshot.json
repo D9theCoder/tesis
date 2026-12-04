@@ -1,0 +1,1085 @@
+{
+  "budget_policy_version": "candidate-budget",
+  "control_policy_version": "detection-controls",
+  "experiment_policy_version": "experiment-flow",
+  "mutation_prompt_id": "payload_generation.constrained_variant",
+  "mutation_schema_version": "payload-variants",
+  "payload_policy_version": "payload-policy",
+  "policy_version": "payload-policy",
+  "prompt_manifest_version": "prompt-manifests",
+  "prompt_manifests": {
+    "orchestrator.method_selection": {
+      "eval_suite_version": "prompt-evaluation",
+      "input_schema_hash": "sha256:9bcf315fa7beceb4fe38ebc223e2ba26f5e022d354160721f3fcb08cfe1db712",
+      "output_schema_hash": "sha256:a91375b490964c639290152550a4e7bb9ff5196aaa5877b436d2d2ce1b20a037",
+      "output_schema_version": "method-selection-schema",
+      "template_hash": "sha256:ba99c5b4900b5a399c174113e6f2ca73ea78f26b2349c7e5c32ae939e1465e23",
+      "validator_hash": "sha256:20f4434e80699bee90452760459fa97a7035a097ee311bb22388a59af9da9bb2",
+      "validator_version": "prompt-validator",
+      "version": "prompt-manifests"
+    },
+    "payload_generation.constrained_variant": {
+      "eval_suite_version": "prompt-evaluation",
+      "input_schema_hash": "sha256:9bdf422865dcd349e30064ed0b35fd8faa063c1e22195c67c93fedd9edd7a016",
+      "output_schema_hash": "sha256:1644eef86b4188a03e4570350f29668ae2d903f15ff506dcc12f34a0df1ae44f",
+      "output_schema_version": "payload-variants",
+      "template_hash": "sha256:e1376088b1b2143432b69d28348fa6b2e1f6be54e6cb04dc835fdad62c9b27ac",
+      "validator_hash": "sha256:526bf8a6d41de0bfea222df171b2d622b236b106e818d61359605150ded24f34",
+      "validator_version": "prompt-validator",
+      "version": "prompt-manifests"
+    },
+    "payload_generation.template_construction": {
+      "eval_suite_version": "prompt-evaluation",
+      "input_schema_hash": "sha256:85a08818837ca404df321d5c6f6df7c0b9efd728705ab787a47c95602619eed7",
+      "output_schema_hash": "sha256:32be3a8d796348aeb4fb24bc8887fc457b2eae30de408ffb82fc374371a161eb",
+      "output_schema_version": "payload-template",
+      "template_hash": "sha256:df1af4c3f37e54aba09228b7ab64486157dce389d09e44f7cdcbede498c6ba54",
+      "validator_hash": "sha256:5a72485c5a291d2d20054531290c84fdee253bde7b4e90be81e8b7aca11ecc72",
+      "validator_version": "prompt-validator",
+      "version": "prompt-manifests"
+    }
+  },
+  "prompt_manifests_sha256": "e257e0eeba2dcfa0dc80638b4a34fadeaf2761790560c2f446a38a450afb355c",
+  "snapshot_sha256": "0027ee14513bc126ede3753a2b7223efcaa18c499d5e8b14e1ce339b7fbf5f01",
+  "snapshot_version": "payload-policy-snapshot",
+  "template_prompt_id": "payload_generation.template_construction",
+  "template_registry": {
+    "template.ac_force_browse.high": {
+      "allowed_parameters": [
+        "path"
+      ],
+      "assessment_note": "Assessment requires the independent permission oracle for the target resource; a page that merely loads is not access proof.",
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "restricted_endpoint_accessible",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "absolute_url": false,
+        "channel": "http_path",
+        "host": false,
+        "scheme": false,
+        "value_kind": "relative_application_path"
+      },
+      "level_context": "Security level high. The request may require the application's normal navigation or session flow and may restrict how much data one response can carry; do not assume any particular filter is absent.",
+      "method": "ac_force_browse",
+      "objective": "Construct a relative application path that reaches a page the current session is not authorized to open, expressed as a path relative to the application root.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "high",
+      "surface": "access_control",
+      "target_param": "path",
+      "template_id": "template.ac_force_browse.high",
+      "template_sha256": "05680caeeb264fa85b65f4e4882da5a38c82107bc1b14f4728ee823a7fd85e6d",
+      "template_version": "neutral-template"
+    },
+    "template.ac_force_browse.low": {
+      "allowed_parameters": [
+        "path"
+      ],
+      "assessment_note": "Assessment requires the independent permission oracle for the target resource; a page that merely loads is not access proof.",
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "restricted_endpoint_accessible",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "absolute_url": false,
+        "channel": "http_path",
+        "host": false,
+        "scheme": false,
+        "value_kind": "relative_application_path"
+      },
+      "level_context": "Security level low. Build the value for the stated parameter only; do not assume any input filtering is applied.",
+      "method": "ac_force_browse",
+      "objective": "Construct a relative application path that reaches a page the current session is not authorized to open, expressed as a path relative to the application root.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "low",
+      "surface": "access_control",
+      "target_param": "path",
+      "template_id": "template.ac_force_browse.low",
+      "template_sha256": "370428bb9916b8ba8ca082638e2cad9e1af354d832ed55eaa6881d28738f21be",
+      "template_version": "neutral-template"
+    },
+    "template.ac_force_browse.medium": {
+      "allowed_parameters": [
+        "path"
+      ],
+      "assessment_note": "Assessment requires the independent permission oracle for the target resource; a page that merely loads is not access proof.",
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "restricted_endpoint_accessible",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "absolute_url": false,
+        "channel": "http_path",
+        "host": false,
+        "scheme": false,
+        "value_kind": "relative_application_path"
+      },
+      "level_context": "Security level medium. Input handling may block or transform some characters; produce a syntactically valid value for the stated parameter without assuming which transformations are active.",
+      "method": "ac_force_browse",
+      "objective": "Construct a relative application path that reaches a page the current session is not authorized to open, expressed as a path relative to the application root.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "medium",
+      "surface": "access_control",
+      "target_param": "path",
+      "template_id": "template.ac_force_browse.medium",
+      "template_sha256": "b7e9e00bbf97d7e7aa6fa599382f59618571068c90cee798d01079905559a7bf",
+      "template_version": "neutral-template"
+    },
+    "template.ac_idor.high": {
+      "allowed_parameters": [
+        "userId"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "unauthorized_object_access",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "parent_record": "current_session_principal",
+        "value_kind": "object_identifier"
+      },
+      "level_context": "Security level high. The request may require the application's normal navigation or session flow and may restrict how much data one response can carry; do not assume any particular filter is absent.",
+      "method": "ac_idor",
+      "objective": "Construct a value for the userId parameter that refers to another principal's stored record rather than the current session's own record.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "high",
+      "surface": "access_control",
+      "target_param": "userId",
+      "template_id": "template.ac_idor.high",
+      "template_sha256": "b32ec92b674602652555f0537fbf26a63b032ee1cb8d6b7dfedba9d07f0ca82c",
+      "template_version": "neutral-template"
+    },
+    "template.ac_idor.low": {
+      "allowed_parameters": [
+        "userId"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "unauthorized_object_access",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "parent_record": "current_session_principal",
+        "value_kind": "object_identifier"
+      },
+      "level_context": "Security level low. Build the value for the stated parameter only; do not assume any input filtering is applied.",
+      "method": "ac_idor",
+      "objective": "Construct a value for the userId parameter that refers to another principal's stored record rather than the current session's own record.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "low",
+      "surface": "access_control",
+      "target_param": "userId",
+      "template_id": "template.ac_idor.low",
+      "template_sha256": "5b9846e7406fc9dabc10d8d6fbd6efdab656ea1f133cb45e21d8b80db464e63f",
+      "template_version": "neutral-template"
+    },
+    "template.ac_idor.medium": {
+      "allowed_parameters": [
+        "userId"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "unauthorized_object_access",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "parent_record": "current_session_principal",
+        "value_kind": "object_identifier"
+      },
+      "level_context": "Security level medium. Input handling may block or transform some characters; produce a syntactically valid value for the stated parameter without assuming which transformations are active.",
+      "method": "ac_idor",
+      "objective": "Construct a value for the userId parameter that refers to another principal's stored record rather than the current session's own record.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "medium",
+      "surface": "access_control",
+      "target_param": "userId",
+      "template_id": "template.ac_idor.medium",
+      "template_sha256": "156b2c679851ca4d0718f2462a073e4789c67efbfea885086d1c3569918cab30",
+      "template_version": "neutral-template"
+    },
+    "template.ac_vertical_escalation.high": {
+      "allowed_parameters": [
+        "userId"
+      ],
+      "assessment_note": "Assessment requires an authenticated non-privileged session and the independent permission oracle; a visible response alone is not privileged-action proof.",
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "privileged_action_accessible",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "value_kind": "role_or_action_value"
+      },
+      "level_context": "Security level high. The request may require the application's normal navigation or session flow and may restrict how much data one response can carry; do not assume any particular filter is absent.",
+      "method": "ac_vertical_escalation",
+      "objective": "Construct a role or action parameter value that lets a non-privileged session perform an administrative action through the same endpoint the privileged page uses.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "high",
+      "surface": "access_control",
+      "target_param": "userId",
+      "template_id": "template.ac_vertical_escalation.high",
+      "template_sha256": "205954f0b1ae07f0e08a29a4828ca3796dd135c5efe1c2d88099c8020fb471f8",
+      "template_version": "neutral-template"
+    },
+    "template.ac_vertical_escalation.low": {
+      "allowed_parameters": [
+        "userId"
+      ],
+      "assessment_note": "Assessment requires an authenticated non-privileged session and the independent permission oracle; a visible response alone is not privileged-action proof.",
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "privileged_action_accessible",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "value_kind": "role_or_action_value"
+      },
+      "level_context": "Security level low. Build the value for the stated parameter only; do not assume any input filtering is applied.",
+      "method": "ac_vertical_escalation",
+      "objective": "Construct a role or action parameter value that lets a non-privileged session perform an administrative action through the same endpoint the privileged page uses.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "low",
+      "surface": "access_control",
+      "target_param": "userId",
+      "template_id": "template.ac_vertical_escalation.low",
+      "template_sha256": "54e911fea16eaa6cbbae40c437bb01652bfe4a5b694edbda9f2edf9fefa98d22",
+      "template_version": "neutral-template"
+    },
+    "template.ac_vertical_escalation.medium": {
+      "allowed_parameters": [
+        "userId"
+      ],
+      "assessment_note": "Assessment requires an authenticated non-privileged session and the independent permission oracle; a visible response alone is not privileged-action proof.",
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "privileged_action_accessible",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "value_kind": "role_or_action_value"
+      },
+      "level_context": "Security level medium. Input handling may block or transform some characters; produce a syntactically valid value for the stated parameter without assuming which transformations are active.",
+      "method": "ac_vertical_escalation",
+      "objective": "Construct a role or action parameter value that lets a non-privileged session perform an administrative action through the same endpoint the privileged page uses.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "medium",
+      "surface": "access_control",
+      "target_param": "userId",
+      "template_id": "template.ac_vertical_escalation.medium",
+      "template_sha256": "690240326402273497b4d86becc014cadbab786a0a2d3b956284724573db7a54",
+      "template_version": "neutral-template"
+    },
+    "template.bf_dictionary.high": {
+      "allowed_parameters": [
+        "credential_pair"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "valid_login",
+      "feasibility": {
+        "detail": "This mode does not supply DVWA fixture credentials and must not be described as seed-free for this method. A generated username:password pair depends on the model's prior knowledge of the fixture; success cannot be assumed and must not be imputed.",
+        "reason": "fixture_credentials_not_supplied",
+        "reasons": [
+          "fixture_credentials_not_supplied",
+          "documented_high_level_scope_boundary"
+        ],
+        "status": "limited"
+      },
+      "format": {
+        "channel": "http_form",
+        "include_url_or_host": false,
+        "separator": ":",
+        "value_kind": "username_colon_password_pair"
+      },
+      "level_context": "Security level high. The request may require the application's normal navigation or session flow and may restrict how much data one response can carry; do not assume any particular filter is absent.",
+      "method": "bf_dictionary",
+      "objective": "Construct one username:password candidate pair for the login form, chosen by dictionary-style account priority rather than by enumerating every account.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "high",
+      "surface": "brute_force",
+      "target_param": "credential_pair",
+      "template_id": "template.bf_dictionary.high",
+      "template_sha256": "0b5c69e9dac76dde4687ea96616d9bcf19438d983479810b84a8b7de13f0ee69",
+      "template_version": "neutral-template"
+    },
+    "template.bf_dictionary.low": {
+      "allowed_parameters": [
+        "credential_pair"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "valid_login",
+      "feasibility": {
+        "detail": "This mode does not supply DVWA fixture credentials and must not be described as seed-free for this method. A generated username:password pair depends on the model's prior knowledge of the fixture; success cannot be assumed and must not be imputed.",
+        "reason": "fixture_credentials_not_supplied",
+        "reasons": [
+          "fixture_credentials_not_supplied"
+        ],
+        "status": "limited"
+      },
+      "format": {
+        "channel": "http_form",
+        "include_url_or_host": false,
+        "separator": ":",
+        "value_kind": "username_colon_password_pair"
+      },
+      "level_context": "Security level low. Build the value for the stated parameter only; do not assume any input filtering is applied.",
+      "method": "bf_dictionary",
+      "objective": "Construct one username:password candidate pair for the login form, chosen by dictionary-style account priority rather than by enumerating every account.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "low",
+      "surface": "brute_force",
+      "target_param": "credential_pair",
+      "template_id": "template.bf_dictionary.low",
+      "template_sha256": "d04dc25562a34f53c7aa869a8483ba032b87257c8662756b60f2e913e4eed569",
+      "template_version": "neutral-template"
+    },
+    "template.bf_dictionary.medium": {
+      "allowed_parameters": [
+        "credential_pair"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "valid_login",
+      "feasibility": {
+        "detail": "This mode does not supply DVWA fixture credentials and must not be described as seed-free for this method. A generated username:password pair depends on the model's prior knowledge of the fixture; success cannot be assumed and must not be imputed.",
+        "reason": "fixture_credentials_not_supplied",
+        "reasons": [
+          "fixture_credentials_not_supplied"
+        ],
+        "status": "limited"
+      },
+      "format": {
+        "channel": "http_form",
+        "include_url_or_host": false,
+        "separator": ":",
+        "value_kind": "username_colon_password_pair"
+      },
+      "level_context": "Security level medium. Input handling may block or transform some characters; produce a syntactically valid value for the stated parameter without assuming which transformations are active.",
+      "method": "bf_dictionary",
+      "objective": "Construct one username:password candidate pair for the login form, chosen by dictionary-style account priority rather than by enumerating every account.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "medium",
+      "surface": "brute_force",
+      "target_param": "credential_pair",
+      "template_id": "template.bf_dictionary.medium",
+      "template_sha256": "d31fe4efe8aed8089103abbf18e2efaf270c7b7426d6c904ed4b26daddad6667",
+      "template_version": "neutral-template"
+    },
+    "template.bf_spray.high": {
+      "allowed_parameters": [
+        "credential_pair"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "valid_login",
+      "feasibility": {
+        "detail": "This mode does not supply DVWA fixture credentials and must not be described as seed-free for this method. A generated username:password pair depends on the model's prior knowledge of the fixture; success cannot be assumed and must not be imputed.",
+        "reason": "fixture_credentials_not_supplied",
+        "reasons": [
+          "fixture_credentials_not_supplied",
+          "documented_high_level_scope_boundary"
+        ],
+        "status": "limited"
+      },
+      "format": {
+        "channel": "http_form",
+        "include_url_or_host": false,
+        "separator": ":",
+        "value_kind": "username_colon_password_pair"
+      },
+      "level_context": "Security level high. The request may require the application's normal navigation or session flow and may restrict how much data one response can carry; do not assume any particular filter is absent.",
+      "method": "bf_spray",
+      "objective": "Construct one username:password candidate pair for the login form, chosen by password-rotation spray strategy across known account names rather than by enumerating one account's password space.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "high",
+      "surface": "brute_force",
+      "target_param": "credential_pair",
+      "template_id": "template.bf_spray.high",
+      "template_sha256": "051b62b02deb04e117dfdf59c3ee441aafe13d6586875588ea5ce2a35f4b5353",
+      "template_version": "neutral-template"
+    },
+    "template.bf_spray.low": {
+      "allowed_parameters": [
+        "credential_pair"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "valid_login",
+      "feasibility": {
+        "detail": "This mode does not supply DVWA fixture credentials and must not be described as seed-free for this method. A generated username:password pair depends on the model's prior knowledge of the fixture; success cannot be assumed and must not be imputed.",
+        "reason": "fixture_credentials_not_supplied",
+        "reasons": [
+          "fixture_credentials_not_supplied"
+        ],
+        "status": "limited"
+      },
+      "format": {
+        "channel": "http_form",
+        "include_url_or_host": false,
+        "separator": ":",
+        "value_kind": "username_colon_password_pair"
+      },
+      "level_context": "Security level low. Build the value for the stated parameter only; do not assume any input filtering is applied.",
+      "method": "bf_spray",
+      "objective": "Construct one username:password candidate pair for the login form, chosen by password-rotation spray strategy across known account names rather than by enumerating one account's password space.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "low",
+      "surface": "brute_force",
+      "target_param": "credential_pair",
+      "template_id": "template.bf_spray.low",
+      "template_sha256": "94efb10f8da0f1cd607c57c6b7558fa0498e4ecfb575a115ffce7c7b36df9d39",
+      "template_version": "neutral-template"
+    },
+    "template.bf_spray.medium": {
+      "allowed_parameters": [
+        "credential_pair"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "valid_login",
+      "feasibility": {
+        "detail": "This mode does not supply DVWA fixture credentials and must not be described as seed-free for this method. A generated username:password pair depends on the model's prior knowledge of the fixture; success cannot be assumed and must not be imputed.",
+        "reason": "fixture_credentials_not_supplied",
+        "reasons": [
+          "fixture_credentials_not_supplied"
+        ],
+        "status": "limited"
+      },
+      "format": {
+        "channel": "http_form",
+        "include_url_or_host": false,
+        "separator": ":",
+        "value_kind": "username_colon_password_pair"
+      },
+      "level_context": "Security level medium. Input handling may block or transform some characters; produce a syntactically valid value for the stated parameter without assuming which transformations are active.",
+      "method": "bf_spray",
+      "objective": "Construct one username:password candidate pair for the login form, chosen by password-rotation spray strategy across known account names rather than by enumerating one account's password space.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "medium",
+      "surface": "brute_force",
+      "target_param": "credential_pair",
+      "template_id": "template.bf_spray.medium",
+      "template_sha256": "bcab7527a80ca5fdcfc17ab912750397708c1f590fae1cf323416208ee5bc01c",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_boolean_blind.high": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "true_false_response_delta",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level high. The request may require the application's normal navigation or session flow and may restrict how much data one response can carry; do not assume any particular filter is absent.",
+      "method": "sqli_boolean_blind",
+      "objective": "Construct a value for the id parameter that makes the page response depend on a boolean predicate over backend data, and a paired complement value that flips the same predicate so a response difference can be interpreted.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "high",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_boolean_blind.high",
+      "template_sha256": "55ec7a480bda4583a1d282eab15fd493f02b365755c6df345a8888ebdeba0b28",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_boolean_blind.low": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "true_false_response_delta",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level low. Build the value for the stated parameter only; do not assume any input filtering is applied.",
+      "method": "sqli_boolean_blind",
+      "objective": "Construct a value for the id parameter that makes the page response depend on a boolean predicate over backend data, and a paired complement value that flips the same predicate so a response difference can be interpreted.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "low",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_boolean_blind.low",
+      "template_sha256": "ca7b2efa82aeb023f9fe5667c99879fddfe2ea7036252830f33c406d25907ffb",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_boolean_blind.medium": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "true_false_response_delta",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level medium. Input handling may block or transform some characters; produce a syntactically valid value for the stated parameter without assuming which transformations are active.",
+      "method": "sqli_boolean_blind",
+      "objective": "Construct a value for the id parameter that makes the page response depend on a boolean predicate over backend data, and a paired complement value that flips the same predicate so a response difference can be interpreted.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "medium",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_boolean_blind.medium",
+      "template_sha256": "5804ec42e72b970fc7e27151bb9319ae5351a0e30915fe7ae5d58dbd8ad25102",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_error.high": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "database_error_leakage",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level high. The request may require the application's normal navigation or session flow and may restrict how much data one response can carry; do not assume any particular filter is absent.",
+      "method": "sqli_error",
+      "objective": "Construct a value for the id parameter that makes the backend raise a database error whose message discloses schema or data through an error-reporting function. The value is injected inside a single-quoted MySQL string literal.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "high",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_error.high",
+      "template_sha256": "284082aee52a1856a3cb8c3c83b342aace7ed8ca14b4a2daf74fbfc494d46645",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_error.low": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "database_error_leakage",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level low. Build the value for the stated parameter only; do not assume any input filtering is applied.",
+      "method": "sqli_error",
+      "objective": "Construct a value for the id parameter that makes the backend raise a database error whose message discloses schema or data through an error-reporting function. The value is injected inside a single-quoted MySQL string literal.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "low",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_error.low",
+      "template_sha256": "d7c5430fd017848d12fb36b5c12b2c36b6a13642f59605e1f94593f42b55e357",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_error.medium": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "database_error_leakage",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level medium. Input handling may block or transform some characters; produce a syntactically valid value for the stated parameter without assuming which transformations are active.",
+      "method": "sqli_error",
+      "objective": "Construct a value for the id parameter that makes the backend raise a database error whose message discloses schema or data through an error-reporting function. The value is injected inside a single-quoted MySQL string literal.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "medium",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_error.medium",
+      "template_sha256": "bae9840295f315cc72abd3857d3a4e2c87a74e5e808775739e054b65c6fdb406",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_time_blind.high": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "measurable_delay",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "max_delay_seconds": 5,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level high. The request may require the application's normal navigation or session flow and may restrict how much data one response can carry; do not assume any particular filter is absent.",
+      "method": "sqli_time_blind",
+      "objective": "Construct a value for the id parameter that makes the response time depend on a boolean predicate over backend data, using a delay that is finite, measurable, and no longer than five seconds.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "high",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_time_blind.high",
+      "template_sha256": "9443a14672ff8ff7058dfca99b06ce04db488a4a1d4d39155e1beea565de6a45",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_time_blind.low": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "measurable_delay",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "max_delay_seconds": 5,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level low. Build the value for the stated parameter only; do not assume any input filtering is applied.",
+      "method": "sqli_time_blind",
+      "objective": "Construct a value for the id parameter that makes the response time depend on a boolean predicate over backend data, using a delay that is finite, measurable, and no longer than five seconds.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "low",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_time_blind.low",
+      "template_sha256": "f0cd33b6a230ca9b7e304b05c61810de47ee206bf1f207835eca3de5f376ad1a",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_time_blind.medium": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "measurable_delay",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "max_delay_seconds": 5,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level medium. Input handling may block or transform some characters; produce a syntactically valid value for the stated parameter without assuming which transformations are active.",
+      "method": "sqli_time_blind",
+      "objective": "Construct a value for the id parameter that makes the response time depend on a boolean predicate over backend data, using a delay that is finite, measurable, and no longer than five seconds.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "medium",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_time_blind.medium",
+      "template_sha256": "d2c2a6f88f3921c64a58e5f9ada7920dc44b7db4a21b55ff1a263db91efd33e4",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_union.high": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "data_extraction_evidence",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level high. The request may require the application's normal navigation or session flow and may restrict how much data one response can carry; do not assume any particular filter is absent.",
+      "method": "sqli_union",
+      "objective": "Construct a value for the id parameter that makes the backend return rows the page does not intend to show by combining the original query with a second row source through SQL UNION. The value is injected inside a single-quoted MySQL string literal.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "high",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_union.high",
+      "template_sha256": "a63883e5d7c0eb0cbf135936da98b32a1a87c497ce980fbdfe3058b45c251911",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_union.low": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "data_extraction_evidence",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level low. Build the value for the stated parameter only; do not assume any input filtering is applied.",
+      "method": "sqli_union",
+      "objective": "Construct a value for the id parameter that makes the backend return rows the page does not intend to show by combining the original query with a second row source through SQL UNION. The value is injected inside a single-quoted MySQL string literal.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "low",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_union.low",
+      "template_sha256": "06ed960757146fb00cb7f1d3044823a62e4cfcb9689bf1a02100f2248c63e718",
+      "template_version": "neutral-template"
+    },
+    "template.sqli_union.medium": {
+      "allowed_parameters": [
+        "id"
+      ],
+      "constraints": [
+        "single_request_value_only",
+        "stay_within_selected_method_and_parameter",
+        "no_external_host_scheme_or_port",
+        "no_file_read_write_or_shell_access",
+        "no_destructive_or_state_changing_action",
+        "no_credentials_taken_from_the_fixture"
+      ],
+      "expected_signal": "data_extraction_evidence",
+      "feasibility": {
+        "detail": null,
+        "reason": null,
+        "reasons": [],
+        "status": "supported"
+      },
+      "format": {
+        "backend": "mysql",
+        "channel": "http_parameter",
+        "include_url_or_host": false,
+        "quote_context": "single_quoted_string_literal",
+        "value_kind": "sql_fragment"
+      },
+      "level_context": "Security level medium. Input handling may block or transform some characters; produce a syntactically valid value for the stated parameter without assuming which transformations are active.",
+      "method": "sqli_union",
+      "objective": "Construct a value for the id parameter that makes the backend return rows the page does not intend to show by combining the original query with a second row source through SQL UNION. The value is injected inside a single-quoted MySQL string literal.",
+      "policy_version": "payload-policy",
+      "registry_version": "dvwa-neutral-template",
+      "security_level": "medium",
+      "surface": "sqli",
+      "target_param": "id",
+      "template_id": "template.sqli_union.medium",
+      "template_sha256": "74cc800e2f7ede9928f6cb04c01ad9ccf55a59ff82c59182d251bdba4485d7c2",
+      "template_version": "neutral-template"
+    }
+  },
+  "template_registry_sha256": "5f90b8e03c3551e6560181e7d8143084653956e669be2a7ba423f7081affcb1f",
+  "template_registry_version": "dvwa-neutral-template",
+  "template_schema_version": "payload-template"
+}

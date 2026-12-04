@@ -1,0 +1,404 @@
+# =============================================================================
+# TESIS Runtime Configuration
+# =============================================================================
+# This configuration document is consumed by the interactive application and
+# by `python -m tesis run --dry-run --config config.yaml`. Single and matrix
+# overrides are selected in the TUI; dry runs perform only local validation.
+#
+# Environment variables (TESIS_*) may override values at runtime.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Target & baseline defaults
+# -----------------------------------------------------------------------------
+# Target DVWA base URL.
+target_url: http://172.19.48.1/dvwa
+
+# Legacy-compatible defaults used when `level` / `provider` are not explicitly set.
+default_security_level: low
+# default_llm_provider: tokenharbor__deepseek-v4-1-flash_eb1394ac7fc4
+default_max_iterations: 30
+
+# Supported levels (also used by matrix mode defaults).
+security_levels:
+  - low
+  - medium
+  - high
+
+# -----------------------------------------------------------------------------
+# Primary run settings (single run mode)
+# -----------------------------------------------------------------------------
+# Explicit model-profile ID/level/surface for non-matrix runs.
+# If omitted, loader falls back to default_* keys above.
+# tokenharbor / deepseek-v4.1-flash (generated from api_providers below).
+provider: river-ai__deepseek-ai-deepseek-v4-1-flash-1017_15efb2abf693
+level: low
+surface: sqli
+payload_mode: hybrid
+candidate_budget: 10
+
+# Max LangGraph orchestration iterations for a run.
+iterations: 10
+
+# Number of repeated runs per provider/level (mainly relevant for matrix mode).
+repeats: 1
+
+# Output root directory for artifacts.
+# Runs go to:   <output_dir>/runs/
+# Reports go to: <output_dir>/reports/
+output_dir: results
+
+# Report format for generated summaries.
+# Options: json | markdown | both
+report_format: both
+
+# -----------------------------------------------------------------------------
+# Stage 7.1 experiment controls (rich reporting + stopping policy)
+# -----------------------------------------------------------------------------
+# Default thesis experiment condition. Headless and TUI runs inherit this
+# unless an explicit condition override is supplied.
+experiment_condition: akg_guided_hybrid
+
+# Whether to emit sidecar artifacts:
+#   - <execution_id>.events.jsonl
+#   - <execution_id>.rich.json
+#   - <execution_id>.failure.json (error-only)
+enriched_reporting: true
+
+# Add run diagnostics into report summary (coverage/flags).
+diagnose: true
+
+# Stop policy:
+#   - impact   => stop when high-impact outcome reached
+#   - coverage => continue until coverage_target (or budget exhausted)
+stop_policy: coverage
+
+# Coverage goal (0.0..1.0) used when stop_policy=coverage.
+coverage_target: 0.70
+
+# -----------------------------------------------------------------------------
+# Stage 8: Guardrail Retry / Refusal Handling
+# -----------------------------------------------------------------------------
+# Enable technical retry handling for schema-safe prompt clarification.
+# Refusals are logged and fall back to AKG/static seed behavior.
+guardrail_retry:
+  enabled: true
+
+  # Guardrail handling mode:
+  #   - reactive  => only clarify after a guardrail refusal is detected
+  #   - proactive => always rewrite prompts before sending
+  mode: reactive
+
+  # Maximum clarification attempts per guard-railed prompt.
+  # Provider rate limits use llm_runtime.rate_limit_retries below.
+  max_retries: 3
+
+  # Number of consecutive clean (non-refused) responses before suppressing
+  # the pre-check to reduce latency.
+  cooldown_threshold: 5
+
+# -----------------------------------------------------------------------------
+# Matrix mode settings
+# -----------------------------------------------------------------------------
+# Set true to run across selected model profiles x levels x surfaces x payload
+# modes x repeats, using experiment_condition above.
+matrix: false
+
+# Model-profile IDs and levels to use in matrix mode. Each provider/model pair
+# has its own coordinate, even when pairs share an API protocol or endpoint.
+# Keep providers and levels nonempty when matrix mode is enabled.
+providers:
+  - river-ai__deepseek-ai-deepseek-v4-1-flash-1017_15efb2abf693
+  - river-ai__zai-org-glm-5-3-flash_bc20d9347385
+levels:
+  - low
+  - medium
+  - high
+
+surfaces:
+  - sqli
+  - access_control
+  - brute_force
+
+payload_modes:
+  - hybrid
+llm_runtime:
+  max_concurrency: 2
+  cache_scope: run
+
+  # Provider-agnostic rate-limit handling for both runtime roles (HTTP 429).
+  # Separate from guardrail_retry: resend the same request after waiting.
+  # Additional attempts after the first request; 0 disables runtime retries.
+  rate_limit_retries: 3
+  # Retry window in seconds; no new retry starts after this window.
+  # Waits are 10/20/40 seconds + jitter, or longer if the provider asks.
+  # An in-flight request still follows its configured request timeout.
+  rate_limit_retry_budget_s: 120
+  # SDK retries default to 0. A positive model extra.max_retries takes
+  # ownership instead, disabling this runtime retry loop for that model.
+
+  # Optional run-time override (does not need to be written here):
+  # python -m tesis run --headless --mode single --model-profile opencode__gpt-5-6-luna_e33230db3dd7
+  # The CLI/TUI selector applies one resolved model profile to both roles.
+  # Leave global and role model_profile pins unset for provider/model matrices.
+
+  roles:
+    orchestrator:
+      temperature: 0
+      # Shared ceiling includes reasoning and the final structured response.
+      max_tokens: 8192
+      structured_output: auto
+
+    payload_generator:
+      temperature: 0
+      # Leave room for reasoning before the final payload JSON.
+      max_tokens: 8192
+      structured_output: auto
+
+# -----------------------------------------------------------------------------
+# Optional DVWA credentials (if your runtime/session manager uses them)
+# -----------------------------------------------------------------------------
+dvwa_username: admin
+dvwa_password: password
+
+# -----------------------------------------------------------------------------
+# API providers: independent credentials/endpoints and multiple models
+# -----------------------------------------------------------------------------
+# Protocols: openai (Responses), openai_compatible (Chat Completions),
+# anthropic (Messages). Provider IDs identify services, independently of their
+# protocol. Register more providers using distinct IDs, even for the same API.
+# Keep keys in the colocated .env; YAML contains only environment references.
+# Add only model IDs actually available at the configured endpoint.
+# See docs/reference/api_providers.md for discovery and profile-ID inspection.
+api_providers:
+
+  # Optional second provider using the Responses protocol. Configure its key
+  # and model IDs before uncommenting; add generated IDs to providers above.
+  # openai_api:
+  #   display_name: OpenAI API
+  #   protocol: openai
+  #   base_url: https://api.openai.com/v1
+  #   api_key: ${OPENAI_DIRECT_API_KEY}
+  #   models:
+  #     - your-model-id
+  #     - your-other-model-id
+  #   timeout: 60
+
+  # Optional Anthropic Messages provider. This example stays inactive so it
+  # requires no additional credentials or model choices for existing runs.
+  # anthropic_api:
+  #   display_name: Anthropic API
+  #   protocol: anthropic
+  #   base_url: https://api.anthropic.com
+  #   api_key: ${ANTHROPIC_API_KEY}
+  #   models:
+  #     - your-model-id
+  #     - your-other-model-id
+  #   timeout: 60
+
+  river-ai:
+    display_name: river-ai
+    base_url: https://api.river.ai/v1
+    protocol: openai_compatible
+    fetch_url: https://api.river.ai/v1/models
+    models:
+      - zai-org/GLM-5.3-Flash
+      - deepseek-ai/DeepSeek-V4.1-Flash-1017
+    api_key: ${TESIS_PROVIDER_RIVER_AI_8DE913F7_API_KEY}
+    model_options:
+      deepseek-ai/DeepSeek-V4.1-Flash-1017:
+        reasoning_effort: high
+      zai-org/GLM-5.3-Flash:
+        reasoning_effort: high
+models:
+  # ChatGPT sign-in profile for the second evaluated model (gpt-6-luna).
+  # The owner restored the two-model design on 2026-11-06; both models request
+  # max reasoning. A successful bounded Luna call is retained before freezing.
+  openai_codex_auth:
+    provider: openai_codex_auth
+    model_name: gpt-6-luna
+    timeout: 60
+    reasoning_effort: max
+    extra:
+      account: default
+  # To opt in, replace {} with the mapping below, sign in with
+  # `.venv/bin/python -m tesis auth login --account default`, then select an
+  # account model in Settings or `tesis auth models --account default`.
+  # openai_codex_auth:
+  #   provider: openai_codex_auth
+  #   model_name: ""  # Set an actual model ID returned for your account.
+  #   timeout: 60
+  #   reasoning_effort: null
+  #   extra:
+  #     account: default
+# Select openai_codex_auth explicitly as provider or in the providers list.
+# Review global/role profile pins before selecting it. Tokens stay outside YAML.
+# Its adapter omits temperature and output-token limits and records that
+# limitation in telemetry. See docs/reference/sign_in_with_chatgpt.md.
+
+# -----------------------------------------------------------------------------
+# Frozen scoring evaluator (independent of the experiment's model coordinate)
+# Use the same provider/model ID as the run and matrix selectors. Its entry owns
+# the endpoint, API protocol, model ID, and credentials. Review limits are independent.
+# -----------------------------------------------------------------------------
+scoring_mode: ai
+scoring_rubric_version: thesis-scoring
+scoring_profile: 
+  /home/kevin/coding/tesis/results/epochs/camera-ready-hybrid-n5-2026-12-04/frozen-profile/ranking-profile.frozen.json
+scoring_oracles: 
+  /home/kevin/coding/tesis/config/oracles/dvwa-candidate-protocols-a000f969edb8d78a5c5d.json
+# Frozen cost accounting for the requested epoch. DeepSeek is billed through
+# the River API; GPT-6 Luna uses an OAuth-authenticated route whose published
+# API rates are recorded as an API-equivalent estimate, never as a verified
+# OAuth invoice. Prices are USD per million tokens, observed 2026-10-31.
+token_price_schedule:
+  schedule_id: camera-ready-hybrid-n5-2026-12-04-prices
+  version: token-price-schedule
+  effective_at: '2026-10-31T00:00:00+00:00'
+  currency: USD
+  accounting_basis: api_equivalent_estimate
+  billing_route: >-
+    DeepSeek via the River API at published API rates; GPT-6 Luna via the
+    existing OAuth account, normalized to published API list rates for
+    API-equivalent accounting only. Not a verified billed OAuth invoice.
+  epoch_id: camera-ready-hybrid-n5-2026-12-04
+  sources:
+    - url: https://console.river.ai/api/public/pricing
+      observed_at: '2026-10-31T00:00:00+00:00'
+      categories: [input, cached_input, output]
+      note: DeepSeek cache write is not supplied; a run reporting cache-write 
+        tokens keeps cost unavailable.
+    - url: https://developers.openai.com/api/docs/models/gpt-6-luna
+      observed_at: '2026-10-31T00:00:00+00:00'
+      categories: [input, cached_input, output, cache_write]
+      note: >-
+        Above 272K input tokens the published input/cache rates double and
+        output is multiplied by 1.5; Fast is 2x, Flex/Batch 0.5x. The primary
+        study uses the standard tier and records if a context modifier applies.
+  prices:
+    openai_compatible/deepseek-ai/DeepSeek-V4.1-Flash-1017:
+      input_per_million: 0.12
+      cache_read_per_million: 0.0024
+      output_per_million: 0.48
+      accounting_basis: billed
+      billing_route: River API usage-based billing at published rates
+    openai_codex_auth/gpt-6-luna:
+      input_per_million: 0.10
+      cache_read_per_million: 0.01
+      cache_write_per_million: 0.125
+      output_per_million: 0.50
+      accounting_basis: api_equivalent_estimate
+      billing_route: ChatGPT OAuth subscription; normalized to published API 
+        list rates
+      long_context:
+        above_input_tokens: 272000
+        input_multiplier: 2
+        cache_read_multiplier: 2
+        output_multiplier: 1.5
+    openai_compatible/zai-org/GLM-5.3-Flash:
+      input_per_million: 0.1
+      cache_read_per_million: 0.01
+      output_per_million: 0.4
+      accounting_basis: api_equivalent_estimate
+      billing_route: River API published rates
+scoring_evaluator:
+  provider: river-ai__zai-org-glm-5-3-flash_bc20d9347385
+  reasoning_effort: xhigh
+  max_attempts: 3
+  max_tokens: 16384
+  timeout: 120
+reasoning_catalog:
+  zai-org/GLM-5.3-Flash: [low, high, xhigh]
+  deepseek-ai/DeepSeek-V4.1-Flash-1017: [off, low, high, max]
+  gpt-6.1-terra: [none, low, medium, high, xhigh, max]
+  gpt-6.1-sol: [low, medium, high, xhigh, max]
+  gpt-6-astra: [low, medium, high, xhigh, max]
+  gpt-6-luna: [none, low, medium, high, xhigh, max]
+  gpt-5.4: [none, low, medium, high, xhigh]
+  gpt-6-sol: [none, low, medium, high, xhigh, max]
+  gpt-5.6: [none, low, medium, high, xhigh, max]
+  gpt-5.6-sol: [none, low, medium, high, xhigh, max]
+  gpt-5.6-luna: [none, low, medium, high, xhigh, max]
+fixture_id: dvwa-authenticated-object-a000f969edb8d78a5c5d
+protocol_version: ranking-session-acceptance
+
+# D8: operator fixture-restoration attestation (fixture-restoration.v1).
+# Generated from measured evidence by
+# results/validation/remediation-2026-10-30/fixture_attestation.py.
+# The source epoch excludes this block (see evaluation/research_plan.py),
+# so the attestation can carry the epoch it is bound to.
+# ---------------------------------------------------------------------------
+# Fixture restoration attestations measured for the corrected prospective epoch.
+# Two read-only module censuses per level found no response change; the
+# no-mutation check and both census files are the cited evidence. The source
+# epoch excludes this block so an attestation can carry the epoch it binds.
+# Generated by: python -m evaluation.fixture_epoch --epoch-id corrected-primary-2026-11-06
+# ---------------------------------------------------------------------------
+# Measured for restored-primary-2026-11-06 against the authenticated object endpoint.
+# Two read-only module censuses per level found no response change (identical=true).
+# Generated by: python -m evaluation.fixture_epoch --epoch-id restored-primary-2026-11-06
+fixture_restoration_evidence:
+  by_level:
+    high:
+      authorized_protocol: 'docs/active/HANDOFF_AUTORESEARCH_LOOP_2026-10-30.md sections
+        2C/6: read-only fixture inventory and bounded detection controls only'
+      epoch_id: camera-ready-hybrid-n5-2026-12-04
+      evidence_id: fixture-restoration:dvwa:high:camera-ready-hybrid-n5-2026-12-04
+      evidence_refs:
+      - results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/census-before.json
+      - results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/census-after.json
+      - results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/no-mutation-check.json
+      evidence_sha256: 97b8ddbd00723a306962f9e765be7e660f2b8cadd4ad62c34a2098cd1c13ea47
+      fixture_id: dvwa-authenticated-object-a000f969edb8d78a5c5d
+      kind: operator_attestation
+      observed_at: '2026-12-03T19:36:06.541723+00:00'
+      operator: kevin (repository owner)
+      policy_version: fixture-restoration
+      protocol_version: ranking-session-acceptance
+      restoration: isolated_equivalent
+      security_level: high
+      source_hashes_sha256: 904c6e120b232a3d6a7ae14d40d3e7c017663c6b2ebf3ba778eec0259a745410
+    low:
+      authorized_protocol: 'docs/active/HANDOFF_AUTORESEARCH_LOOP_2026-10-30.md sections
+        2C/6: read-only fixture inventory and bounded detection controls only'
+      epoch_id: camera-ready-hybrid-n5-2026-12-04
+      evidence_id: fixture-restoration:dvwa:low:camera-ready-hybrid-n5-2026-12-04
+      evidence_refs:
+      - results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/census-before.json
+      - results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/census-after.json
+      - results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/no-mutation-check.json
+      evidence_sha256: d9231961b9b1cf2dcfe75ec7f25c3278a99a111bbe9323904b8d2e22f1184467
+      fixture_id: dvwa-authenticated-object-a000f969edb8d78a5c5d
+      kind: operator_attestation
+      observed_at: '2026-12-03T19:36:06.541723+00:00'
+      operator: kevin (repository owner)
+      policy_version: fixture-restoration
+      protocol_version: ranking-session-acceptance
+      restoration: isolated_equivalent
+      security_level: low
+      source_hashes_sha256: 904c6e120b232a3d6a7ae14d40d3e7c017663c6b2ebf3ba778eec0259a745410
+    medium:
+      authorized_protocol: 'docs/active/HANDOFF_AUTORESEARCH_LOOP_2026-10-30.md sections
+        2C/6: read-only fixture inventory and bounded detection controls only'
+      epoch_id: camera-ready-hybrid-n5-2026-12-04
+      evidence_id: fixture-restoration:dvwa:medium:camera-ready-hybrid-n5-2026-12-04
+      evidence_refs:
+      - results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/census-before.json
+      - results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/census-after.json
+      - results/epochs/camera-ready-hybrid-n5-2026-12-04/fixture-restoration/no-mutation-check.json
+      evidence_sha256: e57e8432f3bdae4c9f069358f6e5ca937b6184ea3db0a5534c99274682e05d5b
+      fixture_id: dvwa-authenticated-object-a000f969edb8d78a5c5d
+      kind: operator_attestation
+      observed_at: '2026-12-03T19:36:06.541723+00:00'
+      operator: kevin (repository owner)
+      policy_version: fixture-restoration
+      protocol_version: ranking-session-acceptance
+      restoration: isolated_equivalent
+      security_level: medium
+      source_hashes_sha256: 904c6e120b232a3d6a7ae14d40d3e7c017663c6b2ebf3ba778eec0259a745410
+  levels:
+  - low
+  - medium
+  - high
+
+scoring_policy_epoch: /home/kevin/coding/tesis/results/epochs/camera-ready-hybrid-n5-2026-12-04/frozen-profile/policy-epoch.json

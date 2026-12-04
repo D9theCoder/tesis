@@ -14,8 +14,10 @@ wheels/
 .env
 config.yaml.lock
 
-# results
-results/
+# results (keep curated conference artifact bundle tracked)
+results/*
+!results/conference/
+!results/conference/**
 
 # Generated TUI screenshot captures
 /docs/tui_baseline_*/
