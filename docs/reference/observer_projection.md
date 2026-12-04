@@ -1,6 +1,6 @@
 # Offline observer projection v1
 
-TESIS owns `observer-projection.v1`. The companion [web handoff](../upcoming/HANDOFF_TESIS_WEB_ARTIFACT_RETRIEVAL_2026-10-12.md) consumes this additive contract at its server boundary. Consumer implementation and browser acceptance remain separate gates.
+TESIS owns `observer-projection.v1`. The companion web handoff *(archived in git history)* consumes this additive contract at its server boundary. Consumer implementation and browser acceptance remain separate gates.
 
 An operator invokes `python -m tesis export-observer --source-root ID=PATH --review-root EPOCH=PATH --output results/observer.json`. Repeat root arguments as needed. Source and review identifiers are unique across both lists. Review roots are declared in oldest-to-newest epoch order. Only declared roots are read; references resolve by real path, including symlinks. Output must be a new file under `results/` and cannot replace an input. Export performs no requests, provider calls, review finalization, or source writes.
 
@@ -41,7 +41,7 @@ Optional `--historical-analysis ROOT:RELATIVE_PATH` retains audit classification
 
 New manifests retain v1 and add zero/one index declarations, model/profile, repeat, parent ID, stored timing, and relative detail references. Shared journal/snapshot locations are published only when present and owned by that invocation. Review status files add source path, execution/run IDs, selection and UTC generation time. JSON publication uses a unique same-directory temporary file followed by atomic replacement; journals remain append-only.
 
-The producer acceptance and exact commands are recorded in the [completed producer handoff](../completed/HANDOFF_TESIS_ARTIFACT_EXPORT_2026-10-12.md#7-implemented-producer-contract-and-acceptance). `tests/fixtures/observer_projection/epoch7-example.json` is a sanitized four-outcome metadata excerpt, including pending/final AI workflows and a fractional payload mean. Its original-byte bindings are retained; source files are not bundled, so a consumer must distinguish fixture normalization from filesystem/source revalidation. Human and AI fractional finals are covered independently by the producer's focused review controls.
+The producer acceptance and exact commands are recorded in the completed producer handoff *(archived in git history)*. `tests/fixtures/observer_projection/epoch7-example.json` is a sanitized four-outcome metadata excerpt, including pending/final AI workflows and a fractional payload mean. Its original-byte bindings are retained; source files are not bundled, so a consumer must distinguish fixture normalization from filesystem/source revalidation. Human and AI fractional finals are covered independently by the producer's focused review controls.
 
 ### Chapter 3 evidence additions (2026-10-28)
 

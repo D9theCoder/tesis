@@ -34,7 +34,7 @@ owning modules; consult only the area relevant to the task.
 
 | Area | Implementation and owner |
 | --- | --- |
-| Packages | `core/` owns workflow/state/AKG/scoring; `foundation/` owns reusable attack tools. The proposed `engine/` and `attack_tools/` rename is still an [upcoming handoff](../upcoming/HANDOFF_PACKAGE_RENAME_2026-11-05.md), not an applied rename. |
+| Packages | `core/` owns workflow/state/AKG/scoring; `foundation/` owns reusable attack tools. The proposed `engine/` and `attack_tools/` rename is still an upcoming handoff *(archived in git history)*, not an applied rename. |
 | Workflow | `core/graph_builder.py` assembles recon, selection, candidate preparation/validation, nine static method agents, chaining, and scoring. |
 | Shared state and visits | `core/state.py` and `core/workflow_policy.py` own state merging, visit identity, coverage/impact stopping policies, and method eligibility. Active queues are visit-bound; history is retained separately. |
 | AKG | `core/knowledge_graph.py` owns the predefined graph, prerequisites, outcomes, and payload profiles; `core/chaining_coordinator.py` owns chain feasibility and source consumption. |
@@ -88,7 +88,7 @@ regardless of reviewer type.
 - [Ranking draft](../../config/research/autoresearch-ranking-draft-2026-10-31.json):
   machine status is `draft_approved_unfrozen`, with `runtime_selector_eligible: false`.
   Owner approval metadata exists. The
-  [decision record](../active/AUTORESEARCH_RANKING_APPROVAL_QUESTIONS.md) records
+  decision record *(archived in git history)* records
   approval of 23 numeric defaults and four AC nulls, but its table still describes
   the older unapproved machine status. Do not repeat settled owner questions or
   treat approval as proof that freezing or all evidence gates have passed.
@@ -103,7 +103,7 @@ Different campaigns, scoring epochs, and legacy status labels are not pooled.
 | --- | --- | --- |
 | August runtime acceleration, 18 coordinates | Historical baseline: 12 successful / 6 incomplete-error; accelerated: 9 successful / 9 incomplete-error. Summed model-call time fell from 838.14s to 332.08s (60.4%). Actual provider invalid/incomplete output was 2/99; peak model concurrency 2, DVWA-node concurrency 1; no actual containment failure. These are the report's legacy outcome labels. | [Historical acceptance](llm_runtime_acceptance.md) |
 | October forced-method scoring acceptance, 108 coordinates | Historical record: 49 success / 59 error artifacts, 74 final AI receipts / 34 pending. Missing mutation-only replay inputs and independent permission/dependency proof limited acceptance. These findings concern that campaign's inputs and code. | [Acceptance and limits](thesis_scoring.md#acceptance-and-current-limits) |
-| Primary selection-only study, 108 coordinates | Retained report: 96 confirmed / 12 unconfirmed, 72 final AI receipts / 36 pending AC reviews. Original epoch not converged; F6 = 0.1111. No statistically significant condition/model contrast reported at n=3. | [Completed handoff](../completed/HANDOFF_AUTORESEARCH_LOOP_2026-10-30.md) |
+| Primary selection-only study, 108 coordinates | Retained report: 96 confirmed / 12 unconfirmed, 72 final AI receipts / 36 pending AC reviews. Original epoch not converged; F6 = 0.1111. No statistically significant condition/model contrast reported at n=3. | Completed handoff *(archived in git history)* |
 | Post-review historical attribution correction | Recorded audit: 313/539 causes closed (F3 = 0.5807), 226 explicit gaps. Payload deduction alone cannot establish a model-output cause; original artifacts and receipts remain unchanged. | [Review correction](thesis_scoring.md#review-corrections-2026-10-31) |
 
 Original artifact locations cited by those records are not present in this
@@ -148,3 +148,16 @@ measured results bound to their source and distinguish code inspection, declared
 plans, recorded historical results, and fresh execution. Do not append routine
 logs or duplicate this status narrative in the methodology summaries. Keep
 detailed acceptance records in their existing reports and handoffs.
+
+
+## Camera-Ready Milestone Update (2026-12-04)
+
+- **Final conference study completed:** Epoch `camera-ready-hybrid-n5-2026-12-04` (`2 models × 3 surfaces × 3 levels × 2 conditions × 5 repeats = 180 runs`, `180/180` final AI-scored receipts, `0` scoring problems) using `DeepSeek-V4.1-Flash-1017` and `GLM-5.3-Flash` (`high`), scored by `GLM-5.3-Flash` (`xhigh`).
+- **Curated reproducibility bundle:** Archived in [results/conference/README.md](../../results/conference/README.md) (`study-config.yaml`, `study-declaration.json`, `research-plan.json`, `frozen-profile/`, `analysis.json`, and `reviews.tar.gz`), with summary and Mann–Whitney U / Holm–Bonferroni tables (`18` Holm-significant contrasts) in [docs/notes/camera-ready-tables-2026-12-04.md](../notes/camera-ready-tables-2026-12-04.md).
+- **Harness & scoring refinements included in this epoch:**
+  - Provenance-capped `Sexploit = 2` in `hybrid` mode when only `static_seed` payloads succeed (`evaluation/scoring_evidence.py`).
+  - Level-matched SQLi Medium/High seed prioritization (`foundation/payload_library.py`).
+  - `linear_hybrid` `Schain = 0` gating (`core/chaining_coordinator.py`, `evaluation/scoring_evidence.py`).
+  - Primary verified method preservation under `stop_policy: coverage` (`core/scorer.py`).
+  - Safe, self-reverting Access Control High `change_user_details.php` check restricted to synthetic non-admin IDs (`foundation/verifier.py`, `agents/access_control/`, `evaluation/permission_oracle.py`).
+  - Fixed `dependency_oracle.py` unauthenticated `set_security_level()` skip, `verifier.py` DVWA sidebar CAPTCHA false-negative, and `permission_oracle.py` `ac_force_browse` trailing-slash normalization.

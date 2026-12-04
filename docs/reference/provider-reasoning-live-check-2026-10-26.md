@@ -1,7 +1,7 @@
 # Live reasoning check: GPT-6 Luna and DeepSeek V4.1 Flash 1017
 
 This is the baseline snapshot before
-[reasoning trace capture was implemented](../completed/reasoning-trace-support-2026-10-26.md).
+reasoning trace capture was implemented *(archived in git history)*.
 That later change adds trace/summary artifact fields. The streaming-default and
 SIWC response compatibility findings below remain unresolved by that change.
 

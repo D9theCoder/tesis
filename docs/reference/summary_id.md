@@ -410,3 +410,10 @@ skor dan `Srun` berbobot, konfirmasi/chain berbasis bukti, catatan repeat lengka
 pengaturan komparasi sepadan. Klaim sukses model bukan bukti. Validasi ulang
 persyaratan AKG yang terdampak sebelum pengumpulan penelitian; ini bukan izin
 untuk eksperimen yang tidak diminta selama pemeliharaan.
+
+
+## Catatan Milestone Camera-Ready (2026-12-04)
+
+- Studi final camera-ready `hybrid` `n = 5` (`180/180` tanda terima AI-scored final, `18` kontras signifikan Holm–Bonferroni) diarsipkan di [results/conference/README.md](../../results/conference/README.md) dengan tabel ringkasan di [docs/notes/camera-ready-tables-2026-12-04.md](../notes/camera-ready-tables-2026-12-04.md).
+- Pada mode `hybrid`, `Sexploit` dibatasi secara provenance pada nilai maksimal `2` apabila hanya payload `static_seed` yang berhasil dieksploitasi secara terverifikasi (keberhasilan dari payload hasil LLM atau `chain_derived` tetap dapat mencapai `3`/`4`).
+- DVWA Access Control High dievaluasi melalui pengecekan terkendali dan *self-reverting* pada `change_user_details.php` yang dibatasi khusus pada ID pengguna sintetis non-admin (`"2"`–`"5"`).

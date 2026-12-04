@@ -164,4 +164,4 @@ a final prospective source/policy freeze. Future freezes must bind actual source
 removing a suffix never proves compatibility by itself.
 
 Overall acceptance and experiment/evidence work remain in the
-[persistent checklist](</home/kevin/coding/tesis/docs/active/SCORING_COMPLETION_PROGRESS.md>).
+persistent checklist *(archived in git history)*.

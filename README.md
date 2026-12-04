@@ -52,3 +52,7 @@ Each new execution records:
 - `config_fingerprint`: secret-free hash of effective experiment setup, excluding timestamps, output paths, execution identity, and repeat index.
 
 Repeated fingerprints are marked `SAME CONFIG ×N`. New TUI and headless runs are grouped under `results/runs` in `single-run-YYYY-MM-DD` or `matrix-YYYY-MM-DD` directories. Each matrix folder contains one coordinate folder per run and an `experiment.manifest.json` index; same-day collisions receive a numeric suffix.
+
+## Conference Artifact Bundle
+
+The final camera-ready `hybrid` `n = 5` study (`180/180` AI-scored receipts, `18` Holm-significant contrasts) and offline verification/reproduction instructions are archived in [results/conference/README.md](results/conference/README.md), with formatted summary tables in [docs/notes/camera-ready-tables-2026-12-04.md](docs/notes/camera-ready-tables-2026-12-04.md).

@@ -482,7 +482,7 @@ agents can emit internal probe responses without candidate IDs, and nine saved
 queues lacked the probe stage required for replay. Revalidation stopped these
 queues before HTTP. Nine matched hybrid controls retained complete queues and
 ran with zero provider calls. This evidence gap remains documented in the
-[completed, scope-limited acceptance handoff](../completed/HANDOFF_SCORING_V4_RANKING_ORACLE_ACCEPTANCE_2026-10-10.md);
+completed, scope-limited acceptance handoff *(archived in git history)*;
 saved inputs must not be supplemented with fresh seeds during replay.
 
 Recon, destination and method visits freeze versioned, bounded detection

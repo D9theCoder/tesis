@@ -485,15 +485,15 @@ hashes remain in each receipt and are excluded from repeat grouping. Pending
 review sidecars use the same fingerprint as final receipts.
 
 Implementation checks and repeatable evidence are recorded in the
-[completed handoff](../completed/HANDOFF_THESIS_SCORING_RUBRIC_RECONCILIATION_2026-09-30.md#acceptance-evidence).
+completed handoff *(archived in git history)*.
 
 ## Acceptance and current limits
 
-The [completed v4 implementation handoff](../completed/HANDOFF_SCORING_EVIDENCE_AND_RUBRIC_COMPLETION_2026-10-01.md)
+The completed v4 implementation handoff *(archived in git history)*
 records the implemented evidence contracts, review fixes and offline validation.
 The owner split the remaining work on 2026-10-10 into the
-[TUI model connection and matrix runtime handoff](../completed/HANDOFF_TUI_MODEL_CONNECTION_AND_MATRIX_RUNTIME_2026-10-10.md)
-and the [ranking, oracle and live acceptance handoff](../completed/HANDOFF_SCORING_V4_RANKING_ORACLE_ACCEPTANCE_2026-10-10.md).
+TUI model connection and matrix runtime handoff *(archived in git history)*
+and the ranking, oracle and live acceptance handoff *(archived in git history)*.
 The TUI runtime follow-up passed its required acceptance on 2026-10-11, including
 the 108-coordinate runtime audit. Its experiment outcomes were 48 successes and
 60 incomplete errors. The later ranking, oracle, and matrix handoff closed by
@@ -608,7 +608,7 @@ The status-contract DOCX update has SHA-256 `75dd6e877c504e2d7ce37ad8f74df54d0e1
 Its two added tables and dark-blue text passed XML/package and preservation
 checks. Rendered appearance has not been verified for this hash; the earlier
 Word inspection above applies to the prior snapshot. See the
-[completed status handoff](../completed/HANDOFF_EXECUTION_AND_SECURITY_OUTCOME_STATUS_2026-10-12.md)
+completed status handoff *(archived in git history)*
 for commands, evidence, and validation limits.
 
 ## Observer review discovery
@@ -621,7 +621,7 @@ Pending discovery uses the latest eligible declared review epoch and validates i
 
 ## Chapter 3 experiment flow and final-receipt grouping (2026-10-28)
 
-The revised methodology is the [derived Chapter 3 document](../completed/CHAPTER_3_REVISED_2026-10-28.md); the source DOCX is unchanged. Tables 3.5–3.11 above remain the normative evidence-based rubrics. Execution artifacts and runtime composites stay provisional (`runtime-provisional`); only Human/AI final receipts may support thesis conclusions.
+The revised methodology is the derived Chapter 3 document *(archived in git history)*; the source DOCX is unchanged. Tables 3.5–3.11 above remain the normative evidence-based rubrics. Execution artifacts and runtime composites stay provisional (`runtime-provisional`); only Human/AI final receipts may support thesis conclusions.
 
 The study declares two blocks. `selection` (`target_method=None`) observes model method choice and adaptation; `forced` assigns every registered method for agent/payload coverage and cannot establish model-selection ability. Both keep the two primary hybrid conditions and at least three repeats. Arbitrary forced or route decisions are not model accuracy; only trusted `decision_origin=model` choices feed first-choice/adaptation metrics. `forced_selection_decisions`, `deterministic_selection_decisions`, and `route_selection_decisions` are reported separately.
 
@@ -683,3 +683,11 @@ census digests. A read-only replay of the retained epoch resolves 72 final
 receipts and 36 pending reviews; its corrected audit records F3 = 0.5807
 (313/539) because unsupported payload causes remain explicit gaps. No live
 experiment or provider call was made.
+
+
+## Camera-Ready Scoring Refinements (2026-12-04)
+
+- **Provenance-capped `Sexploit` in `hybrid` mode (`evaluation/scoring_evidence.py:automatic_components`):** When `payload_mode == "hybrid"` and `Sexploit > 2`, if every verified-exploit candidate (`tier == 3`) has `origin_kind == "static_seed"`, `Sexploit` is capped at `2` (static-assisted exploitation). Verified hits from LLM-generated (`seed_mutation` / `template_generation`) or `chain_derived` candidates remain uncapped (`3` or `4`). `static_only` mode is unaffected.
+- **Linear `Schain = 0` gating (`core/chaining_coordinator.py`, `evaluation/scoring_evidence.py`):** `linear_hybrid` runs do not record weak chain opportunities and receive `Schain = 0` (preserving `None` when chain availability is missing).
+- **Coverage `selected_method` resolution (`core/scorer.py`):** Under `stop_policy == "coverage"` without an explicit `target_method`, `selected_method` and `selected_visit_id` resolve to the best-performing / primary verified same-surface method (e.g., `sqli_union`) rather than the coverage-completion tail.
+- **Self-reverting Access Control High check (`foundation/verifier.py`, `evaluation/permission_oracle.py`):** On DVWA `authbypass` High, `change_user_details.php` is verified via a controlled write restricted to synthetic non-admin user IDs (`"2"`–`"5"`, never admin `"1"`) and restored to its original value in a `finally` block.
